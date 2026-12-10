@@ -148,11 +148,19 @@ public class MessageQueue {
         }
     }
 
+    private static final int MAX_RESPOND_BATCH = 64;
+
     private void nudgeQueue() {
         // remove last answered message on the queue
         removeAnsweredMessage(requestQueue.peek());
-        // Now send the next message
-        sendToWire(respondQueue.poll());
+        // Drain outbound fire-and-forget messages (including RskMessage) in bounded batches
+        for (int i = 0; i < MAX_RESPOND_BATCH; i++) {
+            MessageRoundtrip next = respondQueue.poll();
+            if (next == null) {
+                break;
+            }
+            sendToWire(next);
+        }
         sendToWire(requestQueue.peek());
     }
 
