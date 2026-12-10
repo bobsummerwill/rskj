@@ -46,13 +46,25 @@ public final class FederationMember {
     private final BtcECKey btcPublicKey;
     private final ECKey rskPublicKey;
     private final ECKey mstPublicKey;
+    private final byte[] btcPublicKeyCompressedBytes;
+    private final byte[] rskPublicKeyCompressedBytes;
+    private final byte[] rskPublicKeyUncompressedBytes;
+    private final byte[] mstPublicKeyCompressedBytes;
+    private final byte[] mstPublicKeyUncompressedBytes;
 
     public FederationMember(BtcECKey btcPublicKey, ECKey rskPublicKey, ECKey mstPublicKey) {
         // Copy public keys to ensure effective immutability
         // Make sure we always use compressed versions of public keys
-        this.btcPublicKey = BtcECKey.fromPublicOnly(btcPublicKey.getPubKeyPoint().getEncoded(true));
-        this.rskPublicKey = ECKey.fromPublicOnly(rskPublicKey.getPubKey(true));
-        this.mstPublicKey = ECKey.fromPublicOnly(mstPublicKey.getPubKey(true));
+        this.btcPublicKey = btcPublicKey.isCompressed()
+            ? BtcECKey.fromPublicOnly(btcPublicKey.getPubKeyPoint())
+            : BtcECKey.fromPublicOnly(btcPublicKey.getPubKeyPoint().getEncoded(true));
+        this.rskPublicKey = ECKey.fromPublicOnly(rskPublicKey.getPubKeyPoint());
+        this.mstPublicKey = ECKey.fromPublicOnly(mstPublicKey.getPubKeyPoint());
+        this.btcPublicKeyCompressedBytes = this.btcPublicKey.getPubKey();
+        this.rskPublicKeyCompressedBytes = this.rskPublicKey.getPubKey(true);
+        this.rskPublicKeyUncompressedBytes = this.rskPublicKey.getPubKey();
+        this.mstPublicKeyCompressedBytes = this.mstPublicKey.getPubKey(true);
+        this.mstPublicKeyUncompressedBytes = this.mstPublicKey.getPubKey();
     }
 
     public enum KeyType {
@@ -95,24 +107,48 @@ public final class FederationMember {
 
     public BtcECKey getBtcPublicKey() {
         // Return a copy
-        return BtcECKey.fromPublicOnly(btcPublicKey.getPubKey());
+        return BtcECKey.fromPublicOnly(btcPublicKey.getPubKeyPoint());
     }
 
     public ECKey getRskPublicKey() {
         // Return a copy
-        return ECKey.fromPublicOnly(rskPublicKey.getPubKey());
+        return ECKey.fromPublicOnly(rskPublicKey.getPubKeyPoint());
     }
 
     public ECKey getMstPublicKey() {
         // Return a copy
-        return ECKey.fromPublicOnly(mstPublicKey.getPubKey());
+        return ECKey.fromPublicOnly(mstPublicKey.getPubKeyPoint());
+    }
+
+    public byte[] getBtcPublicKeyBytes() {
+        return btcPublicKeyCompressedBytes.clone();
+    }
+
+    public byte[] getPublicKeyBytes(KeyType keyType) {
+        return switch (keyType) {
+            case RSK -> rskPublicKeyCompressedBytes.clone();
+            case MST -> mstPublicKeyCompressedBytes.clone();
+            default -> btcPublicKeyCompressedBytes.clone();
+        };
+    }
+
+    byte[] getBtcPublicKeyBytesInternal() {
+        return btcPublicKeyCompressedBytes;
+    }
+
+    byte[] getRskPublicKeyUncompressedBytesInternal() {
+        return rskPublicKeyUncompressedBytes;
+    }
+
+    byte[] getMstPublicKeyUncompressedBytesInternal() {
+        return mstPublicKeyUncompressedBytes;
     }
 
     public ECKey getPublicKey(KeyType keyType) {
         return switch (keyType) {
             case RSK -> getRskPublicKey();
             case MST -> getMstPublicKey();
-            default -> ECKey.fromPublicOnly(btcPublicKey.getPubKey());
+            default -> ECKey.fromPublicOnly(btcPublicKeyCompressedBytes);
         };
     }
 
@@ -120,9 +156,9 @@ public final class FederationMember {
     public String toString() {
         return String.format(
             "<BTC-%s, RSK-%s, MST-%s> federation member",
-            ByteUtil.toHexString(btcPublicKey.getPubKey()),
-            ByteUtil.toHexString(rskPublicKey.getPubKey()),
-            ByteUtil.toHexString(mstPublicKey.getPubKey())
+            ByteUtil.toHexString(btcPublicKeyCompressedBytes),
+            ByteUtil.toHexString(rskPublicKeyUncompressedBytes),
+            ByteUtil.toHexString(mstPublicKeyUncompressedBytes)
         );
     }
 
@@ -138,9 +174,9 @@ public final class FederationMember {
 
         FederationMember otherFederationMember = (FederationMember) other;
 
-        return Arrays.equals(btcPublicKey.getPubKey(), otherFederationMember.btcPublicKey.getPubKey()) &&
-                Arrays.equals(rskPublicKey.getPubKey(), otherFederationMember.rskPublicKey.getPubKey()) &&
-                Arrays.equals(mstPublicKey.getPubKey(), otherFederationMember.mstPublicKey.getPubKey());
+        return Arrays.equals(btcPublicKeyCompressedBytes, otherFederationMember.btcPublicKeyCompressedBytes) &&
+                Arrays.equals(rskPublicKeyUncompressedBytes, otherFederationMember.rskPublicKeyUncompressedBytes) &&
+                Arrays.equals(mstPublicKeyUncompressedBytes, otherFederationMember.mstPublicKeyUncompressedBytes);
     }
 
     @Override
@@ -156,13 +192,9 @@ public final class FederationMember {
 
     public byte[] serialize() {
         byte[][] rlpElements = new byte[KEYS_QUANTITY][];
-        byte[] btcPublicKeyBytes = this.getBtcPublicKey().getPubKeyPoint().getEncoded(true);
-        byte[] rskPublicKeyBytes = this.getRskPublicKey().getPubKey(true);
-        byte[] mstPublicKeyBytes = this.getMstPublicKey().getPubKey(true);
-
-        rlpElements[BTC_KEY_INDEX] = RLP.encodeElement(btcPublicKeyBytes);
-        rlpElements[RSK_KEY_INDEX] = RLP.encodeElement(rskPublicKeyBytes);
-        rlpElements[MST_KEY_INDEX] = RLP.encodeElement(mstPublicKeyBytes);
+        rlpElements[BTC_KEY_INDEX] = RLP.encodeElement(btcPublicKeyCompressedBytes);
+        rlpElements[RSK_KEY_INDEX] = RLP.encodeElement(rskPublicKeyCompressedBytes);
+        rlpElements[MST_KEY_INDEX] = RLP.encodeElement(mstPublicKeyCompressedBytes);
         return RLP.encodeList(rlpElements);
     }
 
