@@ -26,12 +26,15 @@ import java.util.*;
 
 public class DownloadingSkeletonSyncState extends BaseSelectedPeerSyncState {
 
+    private static final Duration SKELETON_GRACE_WINDOW = Duration.ofSeconds(2);
+
     private final PeersInformation peersInformation;
     private final Map<Peer, List<BlockIdentifier>> skeletons;
     private final List<Peer> candidates;
     private long connectionPoint;
     private long expectedSkeletons;
     private boolean selectedPeerAnswered;
+    private Duration timeSinceSelectedAnswered;
 
 
     public DownloadingSkeletonSyncState(SyncConfiguration syncConfiguration,
@@ -43,9 +46,10 @@ public class DownloadingSkeletonSyncState extends BaseSelectedPeerSyncState {
         this.connectionPoint = connectionPoint;
         this.skeletons = new HashMap<>();
         this.selectedPeerAnswered = false;
+        this.timeSinceSelectedAnswered = Duration.ZERO;
         this.peersInformation = peersInformation;
-        this.candidates = peersInformation.getBestPeerCandidates();
-        this.expectedSkeletons = 0;
+        this.candidates = new ArrayList<>(peersInformation.getBestPeerCandidates());
+        this.expectedSkeletons = this.candidates.size();
     }
 
     @Override
@@ -74,13 +78,21 @@ public class DownloadingSkeletonSyncState extends BaseSelectedPeerSyncState {
                 syncEventsHandler.stopSyncing();
                 return;
             }
-            syncEventsHandler.startDownloadingHeaders(skeletons, connectionPoint, peer);
+            Peer headerPeer = skeletons.containsKey(selectedPeer) ? selectedPeer : peer;
+            syncEventsHandler.startDownloadingHeaders(skeletons, connectionPoint, headerPeer);
         }
     }
 
     @Override
     public void tick(Duration duration) {
         timeElapsed = timeElapsed.plus(duration);
+        if (selectedPeerAnswered) {
+            timeSinceSelectedAnswered = timeSinceSelectedAnswered.plus(duration);
+            if (!skeletons.isEmpty() && timeSinceSelectedAnswered.compareTo(SKELETON_GRACE_WINDOW) >= 0) {
+                syncEventsHandler.startDownloadingHeaders(skeletons, connectionPoint, selectedPeer);
+                return;
+            }
+        }
         if (timeElapsed.compareTo(syncConfiguration.getTimeoutWaitingRequest()) >= 0) {
             candidates.stream()
                     .filter(c -> !skeletons.containsKey(c))
@@ -100,6 +112,6 @@ public class DownloadingSkeletonSyncState extends BaseSelectedPeerSyncState {
 
     @Override
     public void onEnter() {
-        peersInformation.getBestPeerCandidates().forEach(p -> syncEventsHandler.sendSkeletonRequest(p, connectionPoint));
+        candidates.forEach(p -> syncEventsHandler.sendSkeletonRequest(p, connectionPoint));
     }
 }

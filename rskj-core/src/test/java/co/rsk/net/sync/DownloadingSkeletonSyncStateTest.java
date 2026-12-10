@@ -65,4 +65,57 @@ class DownloadingSkeletonSyncStateTest {
                         "Timeout waiting requests on {}", DownloadingSkeletonSyncState.class);
     }
 
+    @Test
+    void waitsForAllCandidateSkeletonsBeforeDownloadingHeaders() throws UnknownHostException {
+        Peer secondPeer = mock(Peer.class);
+        when(secondPeer.getPeerNodeID()).thenReturn(mock(NodeID.class));
+        when(secondPeer.getAddress()).thenReturn(InetAddress.getByName("127.0.0.2"));
+        when(peersInformation.getBestPeerCandidates()).thenReturn(java.util.Arrays.asList(selectedPeer, secondPeer));
+
+        DownloadingSkeletonSyncState target = new DownloadingSkeletonSyncState(
+                syncConfiguration,
+                syncEventsHandler,
+                peersInformation,
+                selectedPeer,
+                0);
+        target.onEnter();
+
+        java.util.List<org.ethereum.core.BlockIdentifier> skel = java.util.Arrays.asList(
+                new org.ethereum.core.BlockIdentifier(new byte[32], 0L),
+                new org.ethereum.core.BlockIdentifier(new byte[32], 192L));
+
+        target.newSkeleton(skel, selectedPeer);
+        verify(syncEventsHandler, never()).startDownloadingHeaders(anyMap(), anyLong(), any());
+
+        target.newSkeleton(skel, secondPeer);
+        verify(syncEventsHandler, times(1)).startDownloadingHeaders(argThat(m -> m.size() == 2), eq(0L), eq(selectedPeer));
+    }
+
+    @Test
+    void proceedsAfterGraceWindowWhenSlowPeerDoesNotAnswerSkeleton() throws UnknownHostException {
+        Peer slowPeer = mock(Peer.class);
+        when(slowPeer.getPeerNodeID()).thenReturn(mock(NodeID.class));
+        when(slowPeer.getAddress()).thenReturn(InetAddress.getByName("127.0.0.2"));
+        when(peersInformation.getBestPeerCandidates()).thenReturn(java.util.Arrays.asList(selectedPeer, slowPeer));
+
+        DownloadingSkeletonSyncState target = new DownloadingSkeletonSyncState(
+                syncConfiguration,
+                syncEventsHandler,
+                peersInformation,
+                selectedPeer,
+                0);
+        target.onEnter();
+
+        java.util.List<org.ethereum.core.BlockIdentifier> skel = java.util.Arrays.asList(
+                new org.ethereum.core.BlockIdentifier(new byte[32], 0L),
+                new org.ethereum.core.BlockIdentifier(new byte[32], 192L));
+
+        target.newSkeleton(skel, selectedPeer);
+        target.tick(java.time.Duration.ofSeconds(1));
+        verify(syncEventsHandler, never()).startDownloadingHeaders(anyMap(), anyLong(), any());
+
+        target.tick(java.time.Duration.ofSeconds(1));
+        verify(syncEventsHandler, times(1)).startDownloadingHeaders(argThat(m -> m.size() == 1), eq(0L), eq(selectedPeer));
+    }
+
 }
