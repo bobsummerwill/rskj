@@ -22,9 +22,9 @@ package org.ethereum.net.server;
 import co.rsk.config.RskSystemProperties;
 import co.rsk.net.eth.RskWireProtocol;
 import co.rsk.scoring.PeerScoringManager;
+import io.netty.channel.AdaptiveRecvByteBufAllocator;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
-import io.netty.channel.FixedRecvByteBufAllocator;
 import io.netty.channel.socket.SocketChannelConfig;
 import io.netty.channel.socket.nio.NioSocketChannel;
 import io.netty.handler.timeout.ReadTimeoutHandler;
@@ -124,9 +124,10 @@ public class EthereumChannelInitializer extends ChannelInitializer<NioSocketChan
 
             channelManager.add(channel);
 
-            // limit the size of receiving buffer to 1024
+            // Use an adaptive receive buffer allocator so small packets stay in Netty's
+            // pooled arena instead of allocating and zeroing an unpooled 16 MiB direct buffer per read.
             SocketChannelConfig channelConfig = ch.config();
-            channelConfig.setRecvByteBufAllocator(new FixedRecvByteBufAllocator(16_777_216));
+            channelConfig.setRecvByteBufAllocator(new AdaptiveRecvByteBufAllocator(1024, 65_536, 16_777_216));
             channelConfig.setOption(ChannelOption.SO_RCVBUF, 16_777_216);
             channelConfig.setOption(ChannelOption.SO_BACKLOG, 1024);
 

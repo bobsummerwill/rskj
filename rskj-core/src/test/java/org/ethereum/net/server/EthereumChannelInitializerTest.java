@@ -4,6 +4,7 @@ import co.rsk.config.RskSystemProperties;
 import co.rsk.net.eth.RskWireProtocol;
 import co.rsk.scoring.PeerScoringManager;
 import co.rsk.util.IpUtils;
+import io.netty.channel.AdaptiveRecvByteBufAllocator;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelPipeline;
 import io.netty.channel.socket.SocketChannelConfig;
@@ -46,6 +47,7 @@ class EthereumChannelInitializerTest {
         channelInitializer.initChannel(channel);
 
         verify(channel, never()).disconnect();
+        verify(config).setRecvByteBufAllocator(any(AdaptiveRecvByteBufAllocator.class));
     }
 
     @Test
