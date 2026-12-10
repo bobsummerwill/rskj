@@ -56,6 +56,7 @@ public class PeerExplorer {
     private static final int MAX_NODES_PER_MSG = 20;
     private static final int MAX_NODES_TO_ASK = 24;
     private static final int MAX_NODES_TO_CHECK = 16;
+    private static final int LOW_PEER_BOOTSTRAP_THRESHOLD = 10;
     private static final int RETRIES_COUNT = 3;
 
     private final List<String> initialBootNodes;
@@ -243,6 +244,9 @@ public class PeerExplorer {
             this.sendPing(address, 1);
         } else {
             updateEntry(connectedNode);
+            // The peer drops FIND_NODE until our pong completes its endpoint proof, so repeat a lookup sent before that pong.
+            pendingFindNodeRequest(connectedNode, address)
+                    .ifPresent(request -> udpChannel.write(new DiscoveryEvent(request.getMessage(), address)));
         }
     }
 
@@ -388,6 +392,10 @@ public class PeerExplorer {
     @VisibleForTesting
     FindNodePeerMessage sendFindNode(Node node) {
         InetSocketAddress nodeAddress = node.getAddress();
+        Optional<PeerDiscoveryRequest> pendingRequest = pendingFindNodeRequest(node, nodeAddress);
+        if (pendingRequest.isPresent()) {
+            return (FindNodePeerMessage) pendingRequest.get().getMessage();
+        }
         String id = UUID.randomUUID().toString();
         FindNodePeerMessage findNodePeerMessage = FindNodePeerMessage.create(this.key.getNodeId(), id, this.key, this.networkId);
 
@@ -442,6 +450,9 @@ public class PeerExplorer {
 
         logger.trace("clean - Cleaning obsolete requests");
         this.purgeRequests();
+        if (!establishedConnections.isEmpty() && establishedConnections.size() < LOW_PEER_BOOTSTRAP_THRESHOLD) {
+            askForMoreNodes(getNodes());
+        }
     }
 
     synchronized void update() {
@@ -524,11 +535,23 @@ public class PeerExplorer {
     }
 
     private void removeConnection(Node node) {
-        this.establishedConnections.remove(node.getId());
-        this.distanceTable.removeNode(node);
-        this.knownHosts.remove(node.getAddressAsString());
+        if (this.establishedConnections.remove(node.getId(), node)) {
+            this.distanceTable.removeNode(node);
+            this.knownHosts.remove(node.getAddressAsString(), node.getId());
+            InetSocketAddress nodeAddress = node.getAddress();
+            this.pendingFindNodeRequests.values().removeIf(request -> matchesFindNodeRequest(request, node, nodeAddress));
+            logger.info("removeConnection - Removed peer: [{}]. Total num of peers: [{}]", node, this.establishedConnections.size());
+        }
+    }
 
-        logger.info("removeConnection - Removed peer: [{}]. Total num of peers: [{}]", node, this.establishedConnections.size());
+    private boolean matchesFindNodeRequest(PeerDiscoveryRequest request, Node node, InetSocketAddress nodeAddress) {
+        return request.getRelatedNode().getId().equals(node.getId()) && request.getAddress().equals(nodeAddress);
+    }
+
+    private Optional<PeerDiscoveryRequest> pendingFindNodeRequest(Node node, InetSocketAddress nodeAddress) {
+        return pendingFindNodeRequests.values().stream()
+                .filter(request -> matchesFindNodeRequest(request, node, nodeAddress) && !request.hasExpired())
+                .findFirst();
     }
 
     private void addConnection(PongPeerMessage message, String ip, int port) {
@@ -546,6 +569,15 @@ public class PeerExplorer {
             return;
         }
 
+        Node previous = establishedConnections.get(senderNode.getId());
+        if (previous != null) {
+            if (previous.getAddress().equals(senderNode.getAddress())) {
+                updateEntry(previous);
+                return;
+            }
+            removeConnection(previous);
+        }
+
         if (!this.allowMultipleConnectionsPerHostPort) {
             disconnectPeerIfDuplicatedByNodeId(senderNode, ip, port);
         }
@@ -558,6 +590,9 @@ public class PeerExplorer {
             this.knownHosts.put(senderNode.getAddressAsString(), senderNode.getId());
             this.establishedConnections.put(senderNode.getId(), senderNode);
             logger.info("New Peer found or id changed: ip[{}] port[{}] id [{}]. Total num of peers: [{}]", ip, port, senderNode.getId(), this.establishedConnections.size());
+            if (this.udpChannel != null && this.establishedConnections.size() <= LOW_PEER_BOOTSTRAP_THRESHOLD) {
+                this.sendFindNode(senderNode);
+            }
         } else {
             this.challengeManager.startChallenge(result.getAffectedEntry().getNode(), senderNode, this);
         }

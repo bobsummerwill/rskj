@@ -17,12 +17,10 @@
  */
 package co.rsk.net.sync;
 
-import com.google.common.annotations.VisibleForTesting;
 import org.ethereum.core.BlockIdentifier;
 
 import javax.annotation.Nonnull;
 import java.util.List;
-import java.util.Optional;
 
 public class ChunksDownloadHelper {
     private SyncConfiguration syncConfiguration;
@@ -44,10 +42,6 @@ public class ChunksDownloadHelper {
         return linkIndex < skeleton.size() && linkIndex <= syncConfiguration.getMaxSkeletonChunks();
     }
 
-    public Optional<ChunkDescriptor> getCurrentChunk() {
-        return Optional.of(getChunk(this.lastRequestedLinkIndex));
-    }
-
     public ChunkDescriptor getNextChunk() {
         // We use 0 so we start iterarting from the second element,
         // because we always have the first element in our blockchain
@@ -66,8 +60,4 @@ public class ChunksDownloadHelper {
         return new ChunkDescriptor(hash, count);
     }
 
-    @VisibleForTesting
-    public List<BlockIdentifier> getSkeleton() {
-        return this.skeleton;
-    }
 }

@@ -38,7 +38,9 @@ import org.ethereum.rpc.Simples.SimpleChannelManager;
 import org.ethereum.util.RskMockFactory;
 import org.junit.jupiter.api.Assertions;
 
+import java.time.Duration;
 import java.util.concurrent.*;
+import java.util.function.LongSupplier;
 
 import static org.mockito.Mockito.mock;
 
@@ -105,6 +107,10 @@ public class SimpleAsyncNode extends SimpleNode {
             throw new RuntimeException("Too many tasks. Expected " + number + " but got " + (number + remaining));
     }
 
+    public void tick(Duration elapsed) {
+        CompletableFuture.runAsync(() -> syncProcessor.onTimePassed(elapsed), executor).join();
+    }
+
     public void clearQueue() {
         this.futures.clear();
     }
@@ -125,6 +131,14 @@ public class SimpleAsyncNode extends SimpleNode {
             Blockchain blockchain,
             SyncConfiguration syncConfiguration,
             org.ethereum.db.BlockStore indexedBlockStore) {
+        return createNode(blockchain, syncConfiguration, indexedBlockStore, System::nanoTime);
+    }
+
+    public static SimpleAsyncNode createNode(
+            Blockchain blockchain,
+            SyncConfiguration syncConfiguration,
+            org.ethereum.db.BlockStore indexedBlockStore,
+            LongSupplier nanoTime) {
         NetBlockStore blockStore = new NetBlockStore();
         BlockNodeInformation nodeInformation = new BlockNodeInformation();
         BlockSyncService blockSyncService = new BlockSyncService(config, blockStore, blockchain, nodeInformation, syncConfiguration, DummyBlockValidator.VALID_RESULT_INSTANCE);
@@ -138,7 +152,7 @@ public class SimpleAsyncNode extends SimpleNode {
                 blockValidationRule,
                 new SyncBlockValidatorRule(new BlockUnclesHashValidationRule(), new BlockRootValidationRule(config.getActivationConfig())),
                 new DifficultyCalculator(config.getActivationConfig(), config.getNetworkConstants()),
-                new PeersInformation(channelManager, syncConfiguration, blockchain, peerScoringManager),
+                new PeersInformation(channelManager, syncConfiguration, blockchain, peerScoringManager, nanoTime),
                 mock(Genesis.class),
                 mock(EthereumListener.class)
         );

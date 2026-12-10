@@ -18,16 +18,31 @@
 package co.rsk.remasc;
 
 import co.rsk.core.RskAddress;
-import co.rsk.peg.federation.FederationSupport;
 import co.rsk.peg.federation.FederationMember;
+import co.rsk.peg.federation.FederationSupport;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import org.ethereum.config.blockchain.upgrades.ActivationConfig;
 import org.ethereum.config.blockchain.upgrades.ConsensusRule;
 import org.ethereum.crypto.ECKey;
+import org.ethereum.db.ByteArrayWrapper;
 
 /**
  * Created by ajlopez on 14/11/2017.
  */
 public class RemascFederationProvider {
+
+    private static final int MAX_CACHED_ADDRESSES = 256;
+    private static final Map<ByteArrayWrapper, RskAddress> ADDRESS_BY_PUBKEY_CACHE =
+        Collections.synchronizedMap(
+            new LinkedHashMap<>(64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<ByteArrayWrapper, RskAddress> eldest) {
+                    return size() > MAX_CACHED_ADDRESSES;
+                }
+            }
+        );
 
     private final FederationSupport federationSupport;
     private final ActivationConfig.ForBlock activations;
@@ -61,7 +76,14 @@ public class RemascFederationProvider {
     }
 
     private RskAddress getRskAddressFromKey(byte[] publicKey) {
-        return new RskAddress(ECKey.fromPublicOnly(publicKey).getAddress());
+        ByteArrayWrapper key = new ByteArrayWrapper(publicKey.clone());
+        RskAddress cached = ADDRESS_BY_PUBKEY_CACHE.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        RskAddress computed = new RskAddress(ECKey.fromPublicOnly(publicKey).getAddress());
+        ADDRESS_BY_PUBKEY_CACHE.put(key, computed);
+        return computed;
     }
 
 }

@@ -174,22 +174,24 @@ class NodeMessageHandlerTest {
     }
 
     @Test
-    @SuppressWarnings("squid:S2925") // Thread.sleep() used
-    void postBlockMessageUsingProcessor() throws InterruptedException {
-        SimpleBlockProcessor sbp = new SimpleBlockProcessor();
-        NodeMessageHandler processor = new NodeMessageHandler(config, sbp, null, null, null, null, null,
+    void failedSyncTickStillDispatchesTheQueuedBlock() {
+        SimpleBlockProcessor sbp = spy(new SimpleBlockProcessor());
+        SyncProcessor sync = mock(SyncProcessor.class);
+        doThrow(new IllegalStateException("Failed tick")).doNothing().when(sync).onTimePassed(any());
+        NodeMessageHandler processor = new NodeMessageHandler(config, sbp, sync, null, null, null, createPeerScoringManager(),
                 mock(StatusResolver.class));
         Block block = new BlockChainBuilder().ofSize(1, true).getBestBlock();
-        Message message = new BlockMessage(block);
+        SimplePeer sender = new SimplePeer();
 
+        processor.postMessage(sender, new BlockMessage(block), null);
         processor.start();
-        processor.postMessage(new SimplePeer(), message, null);
+        try {
+            Awaitility.await().untilAsserted(() -> verify(sbp).processBlock(sender, block));
+        } finally {
+            processor.stop();
+        }
 
-        Thread.sleep(1000);
-
-        processor.stop();
-
-        Assertions.assertNotNull(sbp.getBlocks());
+        verify(sync, atLeastOnce()).onTimePassed(any());
         Assertions.assertEquals(1, sbp.getBlocks().size());
         Assertions.assertSame(block, sbp.getBlocks().get(0));
     }
@@ -994,6 +996,23 @@ class NodeMessageHandlerTest {
 
         // assert that the surplus was not added
         Assertions.assertEquals(config.getMessageQueueMaxSize(), handler.getMessageQueueSize(sender));
+    }
+
+    @Test
+    void busyQueueStillDeliversElapsedTimeToSync() {
+        SyncProcessor sync = mock(SyncProcessor.class);
+        NodeMessageHandler handler = new NodeMessageHandler(config, mock(BlockProcessor.class), sync, null,
+                null, null, null, mock(StatusResolver.class));
+        handler.addMessage(new SimplePeer(), mock(Message.class), 1, null);
+        handler.updateSyncTime(500_000_000L);
+        verifyNoInteractions(sync);
+        handler.updateSyncTime(1_000_000_000L);
+        handler.updateSyncTime(1_750_000_000L);
+        handler.updateSyncTime(2_500_000_000L);
+        verify(sync).onTimePassed(Duration.ofSeconds(1));
+        verify(sync).onTimePassed(Duration.ofMillis(1500));
+        verifyNoMoreInteractions(sync);
+        Assertions.assertEquals(1, handler.getMessageQueueSize());
     }
 
     @Test

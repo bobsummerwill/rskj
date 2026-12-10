@@ -57,7 +57,7 @@ public abstract class BaseSyncState implements SyncState {
     protected void onMessageTimeOut() { /* empty */ }
 
     @Override
-    public void newBlockHeaders(Peer peer, List<BlockHeader> chunk) { /* empty */ }
+    public void newBlockHeaders(Peer peer, long requestId, List<BlockHeader> chunk) { /* empty */ }
 
     @Override
     public void newBody(BodyResponseMessage message, Peer peer) { /* empty */ }

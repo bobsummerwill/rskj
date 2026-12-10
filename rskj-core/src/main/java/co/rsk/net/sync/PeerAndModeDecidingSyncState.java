@@ -37,15 +37,28 @@ public class PeerAndModeDecidingSyncState extends BaseSyncState {
                                         SyncEventsHandler syncEventsHandler,
                                         PeersInformation peersInformation,
                                         BlockStore blockStore) {
+        this(syncConfiguration, syncEventsHandler, peersInformation, blockStore, Duration.ZERO);
+    }
+
+    /**
+     * @param timeWaitingPeers time already spent waiting for the expected peers, so that the wait is not repeated
+     *                         between consecutive sync rounds.
+     */
+    public PeerAndModeDecidingSyncState(SyncConfiguration syncConfiguration,
+                                        SyncEventsHandler syncEventsHandler,
+                                        PeersInformation peersInformation,
+                                        BlockStore blockStore,
+                                        Duration timeWaitingPeers) {
         super(syncEventsHandler, syncConfiguration);
 
         this.peersInformation = peersInformation;
         this.blockStore = blockStore;
+        this.timeElapsed = timeWaitingPeers;
     }
 
     @Override
     public void newPeerStatus() {
-        if (peersInformation.count() >= syncConfiguration.getExpectedPeers()) {
+        if (peersInformation.countActivePeersWithStatus() >= syncConfiguration.getExpectedPeers()) {
             tryStartSyncing();
         }
     }
@@ -53,8 +66,17 @@ public class PeerAndModeDecidingSyncState extends BaseSyncState {
     @Override
     public void tick(Duration duration) {
         peersInformation.cleanExpired();
+        int activePeersWithStatus = peersInformation.countActivePeersWithStatus();
+        if (activePeersWithStatus == 0) {
+            resetTimeElapsed();
+            return;
+        }
+        if (activePeersWithStatus >= syncConfiguration.getExpectedPeers()) {
+            tryStartSyncing();
+            return;
+        }
         timeElapsed = timeElapsed.plus(duration);
-        if (peersInformation.count() > 0 && timeElapsed.compareTo(syncConfiguration.getTimeoutWaitingPeers()) >= 0) {
+        if (timeElapsed.compareTo(syncConfiguration.getTimeoutWaitingPeers()) >= 0) {
             tryStartSyncing();
         }
     }

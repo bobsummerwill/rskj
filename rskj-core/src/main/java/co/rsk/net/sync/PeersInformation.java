@@ -29,16 +29,25 @@ import com.google.common.annotations.VisibleForTesting;
 import org.ethereum.core.Blockchain;
 import org.ethereum.net.server.ChannelManager;
 
+import javax.annotation.Nullable;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -52,21 +61,35 @@ public class PeersInformation implements SnapshotPeersInformation {
 
     private static final int TIME_LIMIT_FAILURE_RECORD = 600;
     private static final int MAX_SIZE_FAILURE_RECORDS = 10;
+    // Leave room under the default 1,000 messages/minute ingress limit for other traffic.
+    private static final int MAX_OUTBOUND_REQUESTS_PER_MINUTE = 850;
+    private static final long OUTBOUND_RATE_WINDOW_NANOS = Duration.ofMinutes(1).toNanos();
     private final ChannelManager channelManager;
     private final SyncConfiguration syncConfiguration;
     private final Blockchain blockchain;
     private final Map<NodeID, Instant> failedPeers;
+    private final LongSupplier nanoTime;
+    private final Deque<OutboundRequest> outboundRequests = new ArrayDeque<>();
+    private final Map<NodeID, Integer> outboundCounts = new HashMap<>();
     private final PeerScoringManager peerScoringManager;
     private final Comparator<Map.Entry<Peer, SyncPeerStatus>> peerComparator;
     private final double topBest;
     private final Random random;
-    private Map<Peer, SyncPeerStatus> peerStatuses = new HashMap<>();
+    private final Map<Peer, SyncPeerStatus> peerStatuses = new ConcurrentHashMap<>();
 
     public PeersInformation(ChannelManager channelManager,
                             SyncConfiguration syncConfiguration,
                             Blockchain blockchain,
                             PeerScoringManager peerScoringManager) {
-        this(channelManager, syncConfiguration, blockchain, peerScoringManager, new SecureRandom());
+        this(channelManager, syncConfiguration, blockchain, peerScoringManager, System::nanoTime);
+    }
+
+    public PeersInformation(ChannelManager channelManager,
+                            SyncConfiguration syncConfiguration,
+                            Blockchain blockchain,
+                            PeerScoringManager peerScoringManager,
+                            LongSupplier nanoTime) {
+        this(channelManager, syncConfiguration, blockchain, peerScoringManager, new SecureRandom(), nanoTime);
     }
 
     @VisibleForTesting
@@ -75,10 +98,20 @@ public class PeersInformation implements SnapshotPeersInformation {
                      Blockchain blockchain,
                      PeerScoringManager peerScoringManager,
                      Random random) {
+        this(channelManager, syncConfiguration, blockchain, peerScoringManager, random, System::nanoTime);
+    }
+
+    PeersInformation(ChannelManager channelManager,
+                     SyncConfiguration syncConfiguration,
+                     Blockchain blockchain,
+                     PeerScoringManager peerScoringManager,
+                     Random random,
+                     LongSupplier nanoTime) {
+        this.nanoTime = Objects.requireNonNull(nanoTime);
         this.channelManager = channelManager;
         this.syncConfiguration = syncConfiguration;
         this.blockchain = blockchain;
-        this.failedPeers = new MaxSizeHashMap<>(MAX_SIZE_FAILURE_RECORDS, true);
+        this.failedPeers = Collections.synchronizedMap(new MaxSizeHashMap<>(MAX_SIZE_FAILURE_RECORDS, true));
         this.peerScoringManager = peerScoringManager;
         this.peerComparator = ((Comparator<Map.Entry<Peer, SyncPeerStatus>>) this::comparePeerFailInstant)
                 // TODO reenable when unprocessable blocks stop being marked as invalid blocks
@@ -97,8 +130,38 @@ public class PeersInformation implements SnapshotPeersInformation {
         reportEventToPeerScoring(peer, eventType, message, arguments);
     }
 
+    public synchronized boolean tryAcquireRequest(Peer peer) {
+        long now = nanoTime.getAsLong();
+        expireOutboundRequests(now);
+        NodeID id = peer.getPeerNodeID();
+        int count = outboundCounts.getOrDefault(id, 0);
+        if (count >= MAX_OUTBOUND_REQUESTS_PER_MINUTE) {
+            return false;
+        }
+        outboundRequests.addLast(new OutboundRequest(id, now));
+        outboundCounts.put(id, count + 1);
+        return true;
+    }
+
+    private synchronized void expireOutboundRequests() {
+        expireOutboundRequests(nanoTime.getAsLong());
+    }
+
+    private synchronized void expireOutboundRequests(long now) {
+        while (!outboundRequests.isEmpty() && now - outboundRequests.getFirst().sentAtNanos >= OUTBOUND_RATE_WINDOW_NANOS) {
+            NodeID id = outboundRequests.removeFirst().peerId;
+            outboundCounts.compute(id, (key, count) -> count == 1 ? null : count - 1);
+        }
+    }
+
+    private record OutboundRequest(NodeID peerId, long sentAtNanos) { }
+
     public int count() {
         return peerStatuses.size();
+    }
+
+    int countActivePeersWithStatus() {
+        return Math.toIntExact(getTrustedPeers().count());
     }
 
     public int countIf(Predicate<SyncPeerStatus> predicate) {
@@ -109,13 +172,8 @@ public class PeersInformation implements SnapshotPeersInformation {
     }
 
     public SyncPeerStatus getOrRegisterPeer(Peer peer) {
-        SyncPeerStatus peerStatus = this.peerStatuses.get(peer);
-
-        if (peerStatus != null && peerNotExpired(peerStatus)) {
-            return peerStatus;
-        }
-
-        return this.registerPeer(peer);
+        return peerStatuses.compute(peer, (key, previous) ->
+                previous != null && peerNotExpired(previous) ? previous : new SyncPeerStatus());
     }
 
     public SyncPeerStatus getPeer(Peer peer) {
@@ -162,13 +220,13 @@ public class PeersInformation implements SnapshotPeersInformation {
 
     public Optional<Peer> getBestOrEqualPeer() {
         return getTrustedPeers()
-                .filter(e -> isMyDifficultyLowerThan(e.getKey(), false))
+                .filter(e -> isMyDifficultyLowerThan(e.getValue().getStatus(), false))
                 .max(this.peerComparator)
                 .map(Map.Entry::getKey);
     }
 
     private Stream<Map.Entry<Peer, SyncPeerStatus>> getBestCandidatesStream() {
-        return getTrustedPeers().filter(e -> isMyDifficultyLowerThan(e.getKey(), true));
+        return getTrustedPeers().filter(e -> isMyDifficultyLowerThan(e.getValue().getStatus(), true));
     }
 
     private Stream<Map.Entry<Peer, SyncPeerStatus>> getTrustedPeers() {
@@ -177,15 +235,11 @@ public class PeersInformation implements SnapshotPeersInformation {
         return peerStatuses.entrySet().stream()
                 .filter(e -> peerNotExpired(e.getValue()))
                 .filter(e -> activeNodes.contains(e.getKey()))
+                .filter(e -> e.getValue().getStatus() != null && e.getValue().getStatus().getTotalDifficulty() != null)
                 .filter(e -> peerScoringManager.hasGoodReputation(e.getKey().getPeerNodeID()));
     }
 
-    private boolean isMyDifficultyLowerThan(Peer peer, boolean strictLower) {
-        Status peerStatus = getPeer(peer).getStatus();
-        if (peerStatus == null) {
-            return false;
-        }
-
+    private boolean isMyDifficultyLowerThan(Status peerStatus, boolean strictLower) {
         BlockChainStatus myStatus = blockchain.getStatus();
         return strictLower ? myStatus.hasLowerTotalDifficultyThan(peerStatus) : myStatus.hasLowerOrSameTotalDifficultyThan(peerStatus);
     }
@@ -193,6 +247,7 @@ public class PeersInformation implements SnapshotPeersInformation {
     public List<Peer> getBestPeerCandidates() {
         return getBestCandidatesStream()
                 .map(Map.Entry::getKey)
+                .sorted(Comparator.comparing(p -> p.getPeerNodeID().getID(), Arrays::compareUnsigned))
                 .collect(Collectors.toList());
     }
 
@@ -225,15 +280,19 @@ public class PeersInformation implements SnapshotPeersInformation {
     }
 
     public SyncPeerStatus registerPeer(Peer peer) {
+        return registerPeer(peer, null);
+    }
+
+    public SyncPeerStatus registerPeer(Peer peer, @Nullable Status status) {
         SyncPeerStatus peerStatus = new SyncPeerStatus();
+        peerStatus.setStatus(status);
         peerStatuses.put(peer, peerStatus);
         return peerStatus;
     }
 
     public void cleanExpired() {
-        peerStatuses = peerStatuses.entrySet().stream()
-                .filter(e -> peerNotExpired(e.getValue()))
-                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+        expireOutboundRequests();
+        peerStatuses.values().removeIf(status -> !peerNotExpired(status));
     }
 
     private boolean peerNotExpired(SyncPeerStatus peer) {

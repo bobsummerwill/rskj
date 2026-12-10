@@ -124,4 +124,29 @@ class FederationMemberTest {
 
         assertEquals(deserializedSerializedMember, member);
     }
+
+    @Test
+    void getBtcPublicKeyBytesAndKeyTypeBytesReturnDefensiveCompressedCopies() {
+        byte[] btcBytes = member.getBtcPublicKeyBytes();
+        Assertions.assertEquals(33, btcBytes.length);
+        Assertions.assertArrayEquals(btcKey.getPubKeyPoint().getEncoded(true), btcBytes);
+        Assertions.assertTrue(member.getBtcPublicKey().isCompressed());
+        btcBytes[0] ^= (byte) 0xFF;
+        Assertions.assertArrayEquals(btcKey.getPubKeyPoint().getEncoded(true), member.getBtcPublicKeyBytes());
+
+        byte[] rskBytes = member.getPublicKeyBytes(FederationMember.KeyType.RSK);
+        Assertions.assertArrayEquals(rskKey.getPubKey(true), rskBytes);
+        rskBytes[0] ^= (byte) 0xFF;
+        Assertions.assertArrayEquals(rskKey.getPubKey(true), member.getPublicKeyBytes(FederationMember.KeyType.RSK));
+
+        byte[] mstBytes = member.getPublicKeyBytes(FederationMember.KeyType.MST);
+        Assertions.assertArrayEquals(mstKey.getPubKey(true), mstBytes);
+        mstBytes[0] ^= (byte) 0xFF;
+        Assertions.assertArrayEquals(mstKey.getPubKey(true), member.getPublicKeyBytes(FederationMember.KeyType.MST));
+
+        Assertions.assertArrayEquals(
+            btcKey.getPubKeyPoint().getEncoded(true),
+            member.getPublicKeyBytes(FederationMember.KeyType.BTC)
+        );
+    }
 }

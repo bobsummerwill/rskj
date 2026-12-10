@@ -79,6 +79,10 @@ public class BlockProcessResult {
         return result.containsValue(ImportResult.IMPORTED_BEST);
     }
 
+    public boolean isInvalidBlock(Block block) {
+        return result != null && result.get(block.getHash()) == ImportResult.INVALID_BLOCK;
+    }
+
     public boolean isInvalidBlock() {
         return result != null && this.result.containsValue(ImportResult.INVALID_BLOCK);
     }

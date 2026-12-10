@@ -21,16 +21,38 @@ package co.rsk.net.sync;
 import co.rsk.net.Peer;
 import co.rsk.scoring.EventType;
 
+import java.time.Duration;
+
 /**
  * Base class for those SyncState concrete classes that need a connected peer for their logic
  */
 public abstract class BaseSelectedPeerSyncState extends BaseSyncState {
 
     protected final Peer selectedPeer;
+    private Runnable deferredRequest;
 
     protected BaseSelectedPeerSyncState(SyncEventsHandler syncEventsHandler, SyncConfiguration syncConfiguration, Peer peer) {
         super(syncEventsHandler, syncConfiguration);
         this.selectedPeer = peer;
+    }
+
+    protected void sendWhenAvailable(Runnable request) {
+        if (syncEventsHandler.tryAcquireForwardRequest(selectedPeer)) {
+            deferredRequest = null;
+            resetTimeElapsed();
+            request.run();
+        } else {
+            deferredRequest = request;
+        }
+    }
+
+    @Override
+    public void tick(Duration duration) {
+        if (deferredRequest != null) {
+            sendWhenAvailable(deferredRequest);
+            return;
+        }
+        super.tick(duration);
     }
 
     @Override

@@ -1,6 +1,5 @@
 package co.rsk.net.utils;
 
-import co.rsk.net.sync.ConnectionPointFinder;
 import co.rsk.net.sync.SyncConfiguration;
 
 public final class SyncUtils {
@@ -19,28 +18,8 @@ public final class SyncUtils {
         int chunksToDownload = Math.max(1, Math.min(maxSkeletonChunks, chunksToBestBlock - skippedChunks));
         return 1 + // get status
                 1 + // check best header
-                binarySearchExpectedRequests(bestBlock, currentBestBlock) + // find connection point
+                (currentBestBlock == 0 ? 0 : 1) + // probe the shared tip except at genesis
                 1 + // get skeleton
                 chunksToDownload; // get headers chunks
-    }
-
-    private static int binarySearchExpectedRequests(long bestBlock, long currentBestBlock) {
-        ConnectionPointFinder connectionPointFinder = new ConnectionPointFinder(0L, bestBlock);
-        int i = 0;
-
-        while (!connectionPointFinder.getConnectionPoint().isPresent()) {
-            i++;
-            if (connectionPointFinder.getFindingHeight() <= currentBestBlock)
-                connectionPointFinder.updateFound();
-            else
-                connectionPointFinder.updateNotFound();
-        }
-
-        // Genesis makes one less request
-        if (currentBestBlock == 0L) {
-            return i;
-        }
-
-        return i + 1;
     }
 }
