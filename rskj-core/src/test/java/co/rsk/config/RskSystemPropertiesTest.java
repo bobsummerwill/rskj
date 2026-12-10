@@ -60,6 +60,7 @@ class RskSystemPropertiesTest {
         assertEquals(3, config.getSnapshotMaxSenderRequests());
 
         assertFalse(config.getIsHeartBeatEnabled());
+        assertEquals(10, config.getTimeoutWaitingPeers());
     }
 
     @Test
@@ -351,7 +352,7 @@ class RskSystemPropertiesTest {
 
         testSystemProperties = new TestSystemProperties();
 
-        assertFalse(testSystemProperties.usePeersFromLastSession());
+        assertTrue(testSystemProperties.usePeersFromLastSession());
     }
 
     @Test

@@ -18,51 +18,159 @@
 
 package co.rsk.net.sync;
 
-import co.rsk.net.NodeID;
 import co.rsk.net.Peer;
 import co.rsk.scoring.EventType;
+import org.ethereum.core.BlockIdentifier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.net.InetAddress;
-import java.net.UnknownHostException;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
 
 import static org.mockito.Mockito.*;
-import static org.mockito.Mockito.when;
 
 class DownloadingSkeletonSyncStateTest {
-
-    // TODO Test other logic
-
-    private SyncConfiguration syncConfiguration;
-    private SyncEventsHandler syncEventsHandler;
-    private PeersInformation peersInformation;
-    private Peer selectedPeer;
+    private final SyncEventsHandler events = mock(SyncEventsHandler.class);
+    private final PeersInformation peers = mock(PeersInformation.class);
+    private final Peer selected = mock(Peer.class);
+    private final Peer helper = mock(Peer.class);
+    private final Peer other = mock(Peer.class);
+    private final List<BlockIdentifier> skeleton = List.of(link(0), link(192));
 
     @BeforeEach
-    void setUp () throws UnknownHostException {
-        syncConfiguration = SyncConfiguration.IMMEDIATE_FOR_TESTING;
-        syncEventsHandler = mock(SyncEventsHandler.class);
-        peersInformation = mock(PeersInformation.class);
-        selectedPeer = mock(Peer.class);
-        NodeID nodeID = mock(NodeID.class);
-        when(selectedPeer.getPeerNodeID()).thenReturn(nodeID);
-        when(selectedPeer.getAddress()).thenReturn(InetAddress.getByName("127.0.0.1"));
+    void setUp() {
+        when(events.tryAcquireForwardRequest(any())).thenReturn(true);
     }
 
     @Test
-    void onMessageTimeOut() {
-        DownloadingSkeletonSyncState target = new DownloadingSkeletonSyncState(
-                syncConfiguration,
-                syncEventsHandler,
-                peersInformation,
-                selectedPeer,
-                0);
-
-        target.onMessageTimeOut();
-        verify(syncEventsHandler, times(1))
-                .onErrorSyncing(selectedPeer, EventType.TIMEOUT_MESSAGE,
-                        "Timeout waiting requests on {}", DownloadingSkeletonSyncState.class);
+    void waitsForDistinctRequestedPeersAndKeepsTheSelectedChain() {
+        DownloadingSkeletonSyncState state = start(List.of(helper, selected, selected));
+        verify(events).sendSkeletonRequest(selected, 0);
+        verify(events).sendSkeletonRequest(helper, 0);
+        state.newSkeleton(skeleton, other);
+        state.newSkeleton(skeleton, helper);
+        state.newSkeleton(skeleton, helper);
+        verify(events, never()).startDownloadingHeaders(any(), anyLong(), any());
+        state.newSkeleton(skeleton, selected);
+        verify(events).startDownloadingHeaders(eq(Map.of(selected, skeleton, helper, skeleton)), eq(0L), eq(selected));
     }
 
+    @Test
+    void graceExpiresOnceAndLateHelpersCannotAlterTheChosenSkeletons() {
+        DownloadingSkeletonSyncState state = start(List.of(helper));
+        state.newSkeleton(skeleton, selected);
+        state.tick(Duration.ofMillis(1999));
+        verify(events, never()).startDownloadingHeaders(any(), anyLong(), any());
+        state.tick(Duration.ofMillis(1));
+        state.newSkeleton(skeleton, helper);
+        state.tick(Duration.ofSeconds(5));
+        verify(events).startDownloadingHeaders(Map.of(selected, skeleton), 0, selected);
+        verify(events, times(1)).startDownloadingHeaders(any(), anyLong(), any());
+    }
+
+    @Test
+    void invalidHelperIsNotAlsoScoredAsTimedOut() {
+        DownloadingSkeletonSyncState state = start(List.of(selected, helper, other));
+        state.newSkeleton(List.of(), helper);
+        state.tick(Duration.ofSeconds(3));
+        verify(peers).reportEventToPeerScoring(eq(helper), eq(EventType.INVALID_MESSAGE), anyString(), any());
+        verify(peers, never()).reportEventToPeerScoring(eq(helper), eq(EventType.TIMEOUT_MESSAGE), anyString(), any());
+        verify(events).onErrorSyncing(eq(selected), eq(EventType.TIMEOUT_MESSAGE), anyString(), any());
+    }
+
+    @Test
+    void selectedPeerMustSupplyAUsableSkeleton() {
+        DownloadingSkeletonSyncState state = start(List.of(selected, helper));
+        state.newSkeleton(skeleton, helper);
+        state.newSkeleton(List.of(link(0), link(192), link(192)), selected);
+        verify(events).onErrorSyncing(eq(selected), eq(EventType.INVALID_MESSAGE), anyString(), any());
+        verify(events, never()).startDownloadingHeaders(any(), anyLong(), any());
+    }
+
+    @Test
+    void unsentSkeletonsDoNotTriggerTimeouts() {
+        when(events.tryAcquireForwardRequest(selected)).thenReturn(false, true);
+        when(events.tryAcquireForwardRequest(helper)).thenReturn(false);
+        DownloadingSkeletonSyncState state = start(List.of(helper));
+        verify(events, never()).sendSkeletonRequest(any(), anyLong());
+        state.tick(Duration.ofMinutes(1));
+        verify(events).sendSkeletonRequest(selected, 0);
+        verify(events, never()).sendSkeletonRequest(helper, 0);
+        state.newSkeleton(skeleton, selected);
+        verify(events).startDownloadingHeaders(Map.of(selected, skeleton), 0, selected);
+        verify(events, never()).stopSyncing();
+    }
+
+    @Test
+    void helperEndingAtTheConnectionPointContributesNoChunks() {
+        DownloadingSkeletonSyncState state = start(List.of(helper));
+        state.newSkeleton(List.of(link(0)), helper);
+        state.newSkeleton(skeleton, selected);
+
+        verify(events).startDownloadingHeaders(Map.of(selected, skeleton), 0, selected);
+        verify(peers, never()).reportEventToPeerScoring(any(), any(), anyString(), any());
+    }
+
+    @Test
+    void selectedTipReorganizedBackToTheConnectionPointEndsTheAttemptWithoutAPenalty() {
+        DownloadingSkeletonSyncState state = new DownloadingSkeletonSyncState(SyncConfiguration.IMMEDIATE_FOR_TESTING,
+                events, peers, selected, 25);
+        state.onEnter();
+        state.newSkeleton(List.of(link(0), link(25)), selected);
+
+        verify(events).onSyncIssue(eq(selected), anyString(), eq(25L));
+        verify(events, never()).onErrorSyncing(any(), any(), anyString(), any());
+        verify(events, never()).startDownloadingHeaders(any(), anyLong(), any());
+    }
+
+    @Test
+    void synchronousSelectedReplyDuringOnEnterStillRequestsHelpersBeforeStartingHeaders() {
+        when(peers.getBestPeerCandidates()).thenReturn(List.of(helper));
+        DownloadingSkeletonSyncState state = new DownloadingSkeletonSyncState(SyncConfiguration.IMMEDIATE_FOR_TESTING,
+                events, peers, selected, 0);
+        doAnswer(invocation -> {
+            state.newSkeleton(skeleton, selected);
+            return null;
+        }).when(events).sendSkeletonRequest(selected, 0);
+
+        state.onEnter();
+
+        verify(events).sendSkeletonRequest(selected, 0);
+        verify(events).sendSkeletonRequest(helper, 0);
+        verify(events, never()).startDownloadingHeaders(any(), anyLong(), any());
+        state.newSkeleton(skeleton, helper);
+        verify(events).startDownloadingHeaders(eq(Map.of(selected, skeleton, helper, skeleton)), eq(0L), eq(selected));
+    }
+
+    @Test
+    void synchronousSelectedFailureDuringOnEnterSkipsHelperRequests() {
+        when(peers.getBestPeerCandidates()).thenReturn(List.of(helper));
+        DownloadingSkeletonSyncState state = new DownloadingSkeletonSyncState(SyncConfiguration.IMMEDIATE_FOR_TESTING,
+                events, peers, selected, 0);
+        doAnswer(invocation -> {
+            state.newSkeleton(List.of(), selected);
+            return null;
+        }).when(events).sendSkeletonRequest(selected, 0);
+
+        state.onEnter();
+
+        verify(events).sendSkeletonRequest(selected, 0);
+        verify(events, never()).sendSkeletonRequest(helper, 0);
+        verify(events).onErrorSyncing(eq(selected), eq(EventType.INVALID_MESSAGE), anyString(), any());
+    }
+
+    private DownloadingSkeletonSyncState start(List<Peer> candidates) {
+        when(peers.getBestPeerCandidates()).thenReturn(candidates);
+        DownloadingSkeletonSyncState state = new DownloadingSkeletonSyncState(SyncConfiguration.IMMEDIATE_FOR_TESTING,
+                events, peers, selected, 0);
+        state.onEnter();
+        return state;
+    }
+
+    private static BlockIdentifier link(int height) {
+        byte[] hash = new byte[32];
+        hash[31] = (byte) height;
+        return new BlockIdentifier(hash, height);
+    }
 }

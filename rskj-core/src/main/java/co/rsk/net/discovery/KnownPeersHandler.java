@@ -18,6 +18,7 @@
 package co.rsk.net.discovery;
 
 import co.rsk.util.SimpleFileWriter;
+import io.netty.util.NetUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -61,11 +62,24 @@ public class KnownPeersHandler {
         if (file.canRead()) {
             try (FileReader reader = new FileReader(file)) {
                 props.load(reader);
-            } catch (IOException e) {
+            } catch (IOException | IllegalArgumentException e) {
                 logger.error("Error reading active peers from file: {}", e.getMessage());
                 return Collections.emptyList();
             }
         }
-        return props.values().stream().map(Object::toString).collect(Collectors.toList());
+        return props.stringPropertyNames().stream()
+                .map(props::getProperty)
+                .map(KnownPeersHandler::asBootstrapAddress)
+                .collect(Collectors.toList());
+    }
+
+    private static String asBootstrapAddress(String address) {
+        // Saved numeric addresses have the port appended directly. Discovery expects brackets around IPv6 hosts.
+        int separator = address.lastIndexOf(':');
+        if (separator < 0 || address.startsWith("[")) {
+            return address;
+        }
+        String host = address.substring(0, separator);
+        return NetUtil.isValidIpV6Address(host) ? "[" + host + "]" + address.substring(separator) : address;
     }
 }

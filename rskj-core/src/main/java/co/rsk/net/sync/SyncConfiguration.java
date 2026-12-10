@@ -57,7 +57,7 @@ public final class SyncConfiguration {
      * @param expirationTimePeerStatus Expiration time in minutes for peer status
      * @param maxSkeletonChunks        Maximum amount of chunks included in a skeleton message
      * @param chunkSize                Amount of blocks contained in a chunk
-     * @param maxRequestedBodies       Amount of bodies to request at the same time when synchronizing backwards.
+     * @param maxRequestedBodies       Maximum concurrent body requests per peer during forward or backward sync.
      * @param longSyncLimit            Distance to the tip of the peer's blockchain to enable long synchronization.
      * @param topBest                  % of top best nodes that  will be considered for random selection.
      * @param isServerSnapSyncEnabled  Flag that indicates if server-side snap sync is enabled

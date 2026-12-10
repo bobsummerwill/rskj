@@ -30,13 +30,13 @@ import java.time.Duration;
 import java.util.List;
 
 public interface SyncState {
-    void newBlockHeaders(Peer peer, List<BlockHeader> chunk);
+    void newBlockHeaders(Peer peer, long requestId, List<BlockHeader> chunk);
 
     default void newBlockHeaders(Peer peer, BlockHeadersResponseMessage message) {
         Profiler profiler = ProfilerFactory.getInstance();
         Metric metric = profiler.start(MetricKind.BLOCK_HEADERS_RESPONSE);
 
-        newBlockHeaders(peer, message.getBlockHeaders());
+        newBlockHeaders(peer, message.getId(), message.getBlockHeaders());
 
         profiler.stop(metric);
     }

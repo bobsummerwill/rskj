@@ -81,7 +81,7 @@ public class NodeMessageHandler implements MessageHandler, InternalService, Runn
     private volatile long lastIdleWarn = System.currentTimeMillis();
 
     private volatile long lastStatusSent = System.currentTimeMillis();
-    private volatile long lastTickSent = System.currentTimeMillis();
+    private long lastTickNanos;
 
     private volatile ExecState state = ExecState.CREATED;
 
@@ -336,12 +336,15 @@ public class NodeMessageHandler implements MessageHandler, InternalService, Runn
 
     @Override
     public void run() {
+        lastTickNanos = System.nanoTime();
         while (this.state.isRunning()) {
             MessageTask task = null;
             try {
                 logger.trace("Get task");
 
                 task = this.queue.poll(1, TimeUnit.SECONDS);
+                // Account for time already spent waiting before a reply starts a new request or phase.
+                updateSyncTime(System.nanoTime());
 
                 loggerMessageProcess.debug("Queued Messages: {}", this.queue.size());
 
@@ -419,12 +422,6 @@ public class NodeMessageHandler implements MessageHandler, InternalService, Runn
 
     private void updateTimedEvents() {
         long now = System.currentTimeMillis();
-        Duration timeTick = Duration.ofMillis(now - lastTickSent);
-        // TODO(lsebrie): handle timeouts properly
-        lastTickSent = now;
-        if (queue.isEmpty()) {
-            this.syncProcessor.onTimePassed(timeTick);
-        }
 
         //Refresh status to peers every 10 seconds or so
         Duration timeStatus = Duration.ofMillis(now - lastStatusSent);
@@ -441,6 +438,19 @@ public class NodeMessageHandler implements MessageHandler, InternalService, Runn
             logger.warn("Tasks are waiting too much in the queue: > [{}]s", QUEUED_TIME_TO_WARN_LIMIT);
             recentIdleTime = false;
             lastIdleWarn = now;
+        }
+    }
+
+    synchronized void updateSyncTime(long nowNanos) {
+        Duration timeTick = Duration.ofNanos(nowNanos - lastTickNanos);
+        if (queue.isEmpty() || timeTick.compareTo(Duration.ofSeconds(1)) >= 0) {
+            lastTickNanos = nowNanos;
+            try {
+                syncProcessor.onTimePassed(timeTick);
+            } catch (RuntimeException e) {
+                // A failed tick must still let the handler dispatch the message it just dequeued.
+                logger.error("Failed to advance sync time", e);
+            }
         }
     }
 

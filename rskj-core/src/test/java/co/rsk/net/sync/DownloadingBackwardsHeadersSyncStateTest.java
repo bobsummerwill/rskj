@@ -96,7 +96,7 @@ class DownloadingBackwardsHeadersSyncStateTest {
 
 
         List<BlockHeader> receivedHeaders = new LinkedList<>();
-        target.newBlockHeaders(selectedPeer, receivedHeaders);
+        target.newBlockHeaders(selectedPeer, 1L, receivedHeaders);
 
 
         verify(syncEventsHandler).backwardDownloadBodies(child, receivedHeaders, selectedPeer);
