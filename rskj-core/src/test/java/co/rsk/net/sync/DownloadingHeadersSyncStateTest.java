@@ -196,4 +196,52 @@ class DownloadingHeadersSyncStateTest {
         verify(syncEventsHandler, times(1)).onErrorSyncing(selectedPeer, EventType.INVALID_MESSAGE,
                 "Unexpected chunk header hash received on {}: hash: {}", DownloadingHeadersSyncState.class, HashUtil.toPrintableHash(currentChunk.getHash()));
     }
+
+    @Test
+    void pipelinesHeaderChunksAndReassemblesOutOfOrderResponses() {
+        SyncConfiguration syncConfiguration = SyncConfiguration.DEFAULT;
+        SyncEventsHandler syncEventsHandler = mock(SyncEventsHandler.class);
+        Peer selectedPeer = mock(Peer.class);
+
+        byte[] h0 = TestUtils.generateBytes(DownloadingHeadersSyncStateTest.class, "h0", 32);
+        byte[] h1 = TestUtils.generateBytes(DownloadingHeadersSyncStateTest.class, "h1", 32);
+        byte[] h2 = TestUtils.generateBytes(DownloadingHeadersSyncStateTest.class, "h2", 32);
+
+        List<BlockIdentifier> skeleton = Arrays.asList(
+                new BlockIdentifier(h0, 0L),
+                new BlockIdentifier(h1, 1L),
+                new BlockIdentifier(h2, 2L)
+        );
+        Map<Peer, List<BlockIdentifier>> skeletons = Collections.singletonMap(selectedPeer, skeleton);
+
+        DownloadingHeadersSyncState syncState = new DownloadingHeadersSyncState(
+                syncConfiguration,
+                syncEventsHandler,
+                mock(ConsensusValidationMainchainView.class),
+                mock(DependentBlockHeaderRule.class),
+                mock(BlockHeaderValidationRule.class),
+                selectedPeer, skeletons,
+                0);
+
+        syncState.onEnter();
+        // Both chunks requested concurrently in onEnter()
+        verify(syncEventsHandler, times(2)).sendBlockHeadersRequest(eq(selectedPeer), any(ChunkDescriptor.class));
+
+        BlockHeader header1 = mock(BlockHeader.class);
+        when(header1.getHash()).thenReturn(new co.rsk.crypto.Keccak256(h1));
+        BlockHeader header2 = mock(BlockHeader.class);
+        when(header2.getHash()).thenReturn(new co.rsk.crypto.Keccak256(h2));
+
+        // Deliver chunk 2 BEFORE chunk 1
+        syncState.newBlockHeaders(selectedPeer, Collections.singletonList(header2));
+        verify(syncEventsHandler, never()).startDownloadingBodies(anyList(), anyMap(), any());
+
+        syncState.newBlockHeaders(selectedPeer, Collections.singletonList(header1));
+        verify(syncEventsHandler, times(1)).startDownloadingBodies(
+                argThat(list -> list.size() == 2
+                        && list.get(0).peek() == header1
+                        && list.get(1).peek() == header2),
+                eq(skeletons),
+                eq(selectedPeer));
+    }
 }

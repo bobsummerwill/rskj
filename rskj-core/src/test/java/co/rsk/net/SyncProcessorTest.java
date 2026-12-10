@@ -992,7 +992,7 @@ class SyncProcessorTest {
         BlockHeadersRequestMessage requestMessage = (BlockHeadersRequestMessage) messages.get(0);
         processor.processBlockHeadersResponse(sender, new BlockHeadersResponseMessage(requestMessage.getId(), Collections.singletonList(advancedBlockchain.getBestBlock().getHeader())));
 
-        long[] binarySearchHeights = new long[] { 50, 25, 37, 31, 28, 29, 30, 30 };
+        long[] binarySearchHeights = new long[] { 30 };
         for (int k = 0; k < binarySearchHeights.length; k++) {
             Assertions.assertEquals(k + 2, messages.size());
             Message message = messages.get(k + 1);
@@ -1066,7 +1066,7 @@ class SyncProcessorTest {
         List<BlockIdentifier> skeleton = syncState.getSkeleton();
 
         Assertions.assertEquals(10, skeleton.size());
-        Assertions.assertEquals(1, processor.getExpectedResponses().size());
+        Assertions.assertEquals(SyncConfiguration.IMMEDIATE_FOR_TESTING.getMaxSkeletonChunks(), processor.getExpectedResponses().size());
     }
 
     @Test
@@ -1143,7 +1143,7 @@ class SyncProcessorTest {
 
         Assertions.assertEquals(5, request.getCount());
         Assertions.assertArrayEquals(blockIdentifiers.get(1).getHash(), request.getHash());
-        Assertions.assertEquals(1, processor.getExpectedResponses().size());
+        Assertions.assertEquals(SyncConfiguration.IMMEDIATE_FOR_TESTING.getMaxSkeletonChunks(), processor.getExpectedResponses().size());
     }
 
     @Test

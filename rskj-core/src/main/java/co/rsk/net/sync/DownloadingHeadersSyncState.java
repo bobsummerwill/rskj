@@ -43,12 +43,19 @@ import co.rsk.validators.BlockHeaderValidationRule;
 
 public class DownloadingHeadersSyncState extends BaseSelectedPeerSyncState {
 
+    private static final int MAX_IN_FLIGHT_HEADER_CHUNKS = 8;
+
     private final Map<Peer, List<BlockIdentifier>> skeletons;
     private final List<Deque<BlockHeader>> pendingHeaders;
     private final ChunksDownloadHelper chunksDownloadHelper;
     private final DependentBlockHeaderRule blockParentValidationRule;
     private final BlockHeaderValidationRule blockHeaderValidationRule;
     private Map<Keccak256, BlockHeader> pendingHeadersByHash;
+    private final List<ChunkDescriptor> plannedChunks;
+    private final Map<Keccak256, Integer> inFlightChunkIndexByHash;
+    private final List<Deque<BlockHeader>> completedChunks;
+    private int nextChunkToRequest;
+    private int completedChunkCount;
 
     public DownloadingHeadersSyncState(
             SyncConfiguration syncConfiguration,
@@ -69,17 +76,44 @@ public class DownloadingHeadersSyncState extends BaseSelectedPeerSyncState {
                 skeletons.get(selectedPeer),
                 connectionPoint);
         this.pendingHeadersByHash = new ConcurrentHashMap<>();
+        this.plannedChunks = new ArrayList<>();
+        this.inFlightChunkIndexByHash = new java.util.HashMap<>();
+        this.completedChunks = new ArrayList<>();
+        this.nextChunkToRequest = 0;
+        this.completedChunkCount = 0;
         mainchainView.setPendingHeaders(pendingHeadersByHash);
     }
 
     @Override
     public void newBlockHeaders(Peer peer, List<BlockHeader> chunk) {
-        Optional<ChunkDescriptor> currentChunkOpt = chunksDownloadHelper.getCurrentChunk();
-        if (!currentChunkOpt.isPresent()) {
-            syncEventsHandler.onSyncIssue(selectedPeer, "Current chunk not present on {}", this.getClass());
-            return;
+        boolean pipelined = !plannedChunks.isEmpty();
+        ChunkDescriptor currentChunk;
+        int chunkIndex = -1;
+
+        if (pipelined) {
+            if (chunk.isEmpty()) {
+                syncEventsHandler.onErrorSyncing(selectedPeer, EventType.INVALID_MESSAGE,
+                        "Unexpected empty header chunk received on {}", this.getClass());
+                return;
+            }
+            Keccak256 tipHash = chunk.get(0).getHash();
+            Integer idx = inFlightChunkIndexByHash.remove(tipHash);
+            if (idx == null) {
+                syncEventsHandler.onErrorSyncing(selectedPeer, EventType.INVALID_MESSAGE,
+                        "Unexpected chunk header hash received on {}: hash: {}",
+                        this.getClass(), HashUtil.toPrintableHash(tipHash.getBytes()));
+                return;
+            }
+            chunkIndex = idx;
+            currentChunk = plannedChunks.get(chunkIndex);
+        } else {
+            Optional<ChunkDescriptor> currentChunkOpt = chunksDownloadHelper.getCurrentChunk();
+            if (!currentChunkOpt.isPresent()) {
+                syncEventsHandler.onSyncIssue(selectedPeer, "Current chunk not present on {}", this.getClass());
+                return;
+            }
+            currentChunk = currentChunkOpt.get();
         }
-        ChunkDescriptor currentChunk = currentChunkOpt.get();
 
         boolean unexpectedChunkSize = chunk.size() != currentChunk.getCount();
         if (unexpectedChunkSize) {
@@ -120,6 +154,19 @@ public class DownloadingHeadersSyncState extends BaseSelectedPeerSyncState {
             pendingHeadersByHash.put(header.getHash(), header);
         }
 
+        if (pipelined) {
+            completedChunks.set(chunkIndex, headers);
+            completedChunkCount++;
+            if (completedChunkCount == plannedChunks.size()) {
+                pendingHeaders.addAll(completedChunks);
+                syncEventsHandler.startDownloadingBodies(pendingHeaders, skeletons, selectedPeer);
+                return;
+            }
+            resetTimeElapsed();
+            tryFillHeaderPipeline();
+            return;
+        }
+
         pendingHeaders.add(headers);
 
         if (!chunksDownloadHelper.hasNextChunk()) {
@@ -134,12 +181,26 @@ public class DownloadingHeadersSyncState extends BaseSelectedPeerSyncState {
 
     @Override
     public void onEnter() {
-        trySendRequest();
+        while (chunksDownloadHelper.hasNextChunk()) {
+            plannedChunks.add(chunksDownloadHelper.getNextChunk());
+            completedChunks.add(null);
+        }
+        tryFillHeaderPipeline();
     }
 
     @VisibleForTesting
     public List<BlockIdentifier> getSkeleton() {
         return chunksDownloadHelper.getSkeleton();
+    }
+
+    private void tryFillHeaderPipeline() {
+        while (nextChunkToRequest < plannedChunks.size()
+                && inFlightChunkIndexByHash.size() < MAX_IN_FLIGHT_HEADER_CHUNKS) {
+            int idx = nextChunkToRequest++;
+            ChunkDescriptor chunk = plannedChunks.get(idx);
+            inFlightChunkIndexByHash.put(new Keccak256(chunk.getHash()), idx);
+            syncEventsHandler.sendBlockHeadersRequest(selectedPeer, chunk);
+        }
     }
 
     private void trySendRequest() {
