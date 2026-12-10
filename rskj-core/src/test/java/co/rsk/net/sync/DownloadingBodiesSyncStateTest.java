@@ -25,6 +25,7 @@ import co.rsk.net.BlockProcessResult;
 import co.rsk.net.BlockSyncService;
 import co.rsk.net.NodeID;
 import co.rsk.net.Peer;
+import co.rsk.net.Status;
 import co.rsk.net.messages.BodyResponseMessage;
 import co.rsk.scoring.EventType;
 import co.rsk.validators.SyncBlockValidatorRule;
@@ -246,6 +247,59 @@ class DownloadingBodiesSyncStateTest {
         verify(scoring).reportEventToPeerScoring(eq(first), eq(EventType.UNEXPECTED_MESSAGE), anyString(), any());
         state.newBody(response(1), first);
         verify(events).stopSyncing();
+    }
+
+    @Test
+    void enrollsNewlyConnectedPeerMidPhaseToShareRemainingBodies() {
+        BlockHeader one = header(1);
+        BlockHeader two = header(2);
+        BlockHeader three = header(3);
+        skeletons.put(first, skeleton(three));
+        DownloadingBodiesSyncState state = start(List.of(chunk(one, two, three)));
+        // maxRequestedBodies=2 so first has blocks 1 and 2 in flight; block 3 is still queued
+        verify(events).sendBodyRequest(first, one);
+        verify(events).sendBodyRequest(first, two);
+        verify(events, never()).sendBodyRequest(eq(second), any());
+
+        SyncPeerStatus secondStatus = mock(SyncPeerStatus.class);
+        Status status = mock(Status.class);
+        when(status.getBestBlockNumber()).thenReturn(10L);
+        when(secondStatus.getStatus()).thenReturn(status);
+        when(scoring.getBestPeerCandidates()).thenReturn(List.of(first, second));
+        when(scoring.getPeer(second)).thenReturn(secondStatus);
+
+        state.newPeerStatus();
+        verify(events).sendBodyRequest(second, three);
+
+        state.newBody(response(1), first);
+        state.newBody(response(2), first);
+        state.newBody(response(3), second);
+        verify(events).stopSyncing();
+    }
+
+    @Test
+    void doesNotReenrollPeerExcludedAfterTimeout() {
+        BlockHeader one = header(1);
+        BlockHeader two = header(2);
+        BlockHeader three = header(3);
+        skeletons.put(first, skeleton(three));
+        DownloadingBodiesSyncState state = start(List.of(chunk(one, two, three)));
+
+        SyncPeerStatus secondStatus = mock(SyncPeerStatus.class);
+        Status status = mock(Status.class);
+        when(status.getBestBlockNumber()).thenReturn(10L);
+        when(secondStatus.getStatus()).thenReturn(status);
+        when(scoring.getBestPeerCandidates()).thenReturn(List.of(first, second));
+        when(scoring.getPeer(second)).thenReturn(secondStatus);
+
+        state.newPeerStatus();
+        verify(events, times(1)).sendBodyRequest(second, three);
+
+        // Time out second's request; second must be excluded and not re-enrolled on subsequent ticks
+        state.tick(Duration.ofSeconds(3));
+        verify(scoring).reportEventToPeerScoring(eq(second), eq(EventType.TIMEOUT_MESSAGE), anyString(), any());
+        state.newPeerStatus();
+        verify(events, times(1)).sendBodyRequest(second, three);
     }
 
     private DownloadingBodiesSyncState start(List<Deque<BlockHeader>> chunks) {
