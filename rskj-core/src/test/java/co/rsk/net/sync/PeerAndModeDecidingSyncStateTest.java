@@ -351,4 +351,36 @@ class PeerAndModeDecidingSyncStateTest {
         state.tick(Duration.ofSeconds(1));
         verify(events).startBlockForwardSyncing(peer);
     }
+
+    @Test
+    void tickStartsSyncingImmediatelyWhenExpectedPeersAreAlreadyActive() {
+        SyncConfiguration config = new SyncConfiguration(5, 10, 30, 5, 20, 192, 20, 10, 0, false, false, 0);
+        ChannelManager channels = mock(ChannelManager.class);
+        Blockchain blockchain = mock(Blockchain.class);
+        Block bestBlock = mock(Block.class);
+        when(blockchain.getStatus()).thenReturn(new BlockChainStatus(bestBlock, BlockDifficulty.ZERO));
+        BlockStore store = mock(BlockStore.class);
+        when(store.getBestBlock()).thenReturn(bestBlock);
+        PeersInformation peers = new PeersInformation(channels, config, blockchain, RskMockFactory.getPeerScoringManager());
+        List<Peer> allPeers = List.of(
+                new SimplePeer(new byte[]{1}),
+                new SimplePeer(new byte[]{2}),
+                new SimplePeer(new byte[]{3}),
+                new SimplePeer(new byte[]{4}),
+                new SimplePeer(new byte[]{5}));
+        Status status = new Status(100, new byte[32], new byte[32], BlockDifficulty.ONE);
+        allPeers.forEach(peer -> peers.registerPeer(peer, status));
+        SyncEventsHandler events = mock(SyncEventsHandler.class);
+        SyncState state = new PeerAndModeDecidingSyncState(config, events, peers, store);
+
+        // Fifth peer's initial status arrived before ChannelManager promoted it to activePeers.
+        when(channels.getActivePeers()).thenReturn(allPeers.subList(0, 4));
+        state.newPeerStatus();
+        verify(events, never()).startBlockForwardSyncing(any());
+
+        // Once promoted (or on re-entry after stopSyncing with 5+ peers), the next tick must not wait 10s.
+        when(channels.getActivePeers()).thenReturn(allPeers);
+        state.tick(Duration.ofSeconds(1));
+        verify(events).startBlockForwardSyncing(any());
+    }
 }

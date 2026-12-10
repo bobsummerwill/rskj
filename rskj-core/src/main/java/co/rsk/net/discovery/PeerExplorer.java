@@ -390,8 +390,7 @@ public class PeerExplorer {
     FindNodePeerMessage sendFindNode(Node node) {
         InetSocketAddress nodeAddress = node.getAddress();
         for (PeerDiscoveryRequest request : pendingFindNodeRequests.values()) {
-            if (request.getRelatedNode().getId().equals(node.getId()) && request.getAddress().equals(nodeAddress)
-                    && !request.hasExpired()) {
+            if (matchesFindNodeRequest(request, node, nodeAddress) && !request.hasExpired()) {
                 return (FindNodePeerMessage) request.getMessage();
             }
         }
@@ -537,8 +536,14 @@ public class PeerExplorer {
         if (this.establishedConnections.remove(node.getId(), node)) {
             this.distanceTable.removeNode(node);
             this.knownHosts.remove(node.getAddressAsString(), node.getId());
+            InetSocketAddress nodeAddress = node.getAddress();
+            this.pendingFindNodeRequests.values().removeIf(request -> matchesFindNodeRequest(request, node, nodeAddress));
             logger.info("removeConnection - Removed peer: [{}]. Total num of peers: [{}]", node, this.establishedConnections.size());
         }
+    }
+
+    private boolean matchesFindNodeRequest(PeerDiscoveryRequest request, Node node, InetSocketAddress nodeAddress) {
+        return request.getRelatedNode().getId().equals(node.getId()) && request.getAddress().equals(nodeAddress);
     }
 
     private void addConnection(PongPeerMessage message, String ip, int port) {

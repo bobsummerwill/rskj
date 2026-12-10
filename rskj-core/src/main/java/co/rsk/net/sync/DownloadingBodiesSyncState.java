@@ -183,10 +183,15 @@ public class DownloadingBodiesSyncState extends BaseSyncState {
     @Override
     public void onEnter() {
         startDownloading();
+        queryNewPeers();
     }
 
     @Override
     public void newPeerStatus() {
+        queryNewPeers();
+    }
+
+    private void queryNewPeers() {
         OptionalLong firstRemainingTipHeight = allChunks.stream().filter(ChunkWork::hasRemainingBodies)
                 .mapToLong(chunk -> chunk.tip.getNumber()).findFirst();
         if (downloads.isEmpty() || firstRemainingTipHeight.isEmpty()) {
@@ -265,6 +270,7 @@ public class DownloadingBodiesSyncState extends BaseSyncState {
             restorePeerWork(peer);
         }
         startDownloading();
+        queryNewPeers();
     }
 
     private static class PeerDownload {

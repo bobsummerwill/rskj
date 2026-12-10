@@ -129,7 +129,7 @@ class DownloadingBodiesSyncStateTest {
         state.tick(Duration.ofNanos(59_999_999_999L));
         verify(events, never()).sendBodyRequest(first, two);
         verify(events, never()).stopSyncing();
-        verifyNoInteractions(scoring);
+        verify(scoring, never()).reportEventToPeerScoring(any(), any(), anyString(), any(Object[].class));
 
         nanos.incrementAndGet();
         state.tick(Duration.ofNanos(1));
@@ -231,7 +231,7 @@ class DownloadingBodiesSyncStateTest {
         when(result.isInvalidBlock()).thenReturn(true);
         state.newBody(response(1), first);
         verify(events).onSyncIssue(eq(first), anyString(), eq(1L));
-        verifyNoInteractions(scoring);
+        verify(scoring, never()).reportEventToPeerScoring(any(), any(), anyString(), any(Object[].class));
     }
 
     @Test
@@ -449,6 +449,37 @@ class DownloadingBodiesSyncStateTest {
         state.newSkeleton(skeleton(one), second);
         verify(events, never()).sendBodyRequest(eq(second), any());
         verify(events).stopSyncing();
+    }
+
+    @Test
+    void queriesAlreadyActiveCandidatesOnEnterAndNewlyPromotedCandidatesOnTick() {
+        BlockHeader one = header(1);
+        BlockHeader two = header(2);
+        BlockHeader three = header(3);
+        BlockHeader four = header(4);
+        Peer third = mock(Peer.class);
+        when(third.getPeerNodeID()).thenReturn(new NodeID(new byte[]{3}));
+        skeletons.put(first, skeleton(four));
+
+        // second was already active before entering DownloadingBodiesSyncState.
+        announce(second, 4);
+        DownloadingBodiesSyncState state = start(List.of(chunk(one, two, three, four)));
+        verify(events).sendSkeletonRequest(second, 0);
+        state.newSkeleton(skeleton(four), second);
+        verify(events).sendBodyRequest(second, three);
+        verify(events).sendBodyRequest(second, four);
+
+        // third delivered its status before promotion (or while rate-limited), then became eligible before the next tick.
+        SyncPeerStatus thirdStatus = new SyncPeerStatus();
+        thirdStatus.setStatus(new Status(4, new byte[32], new byte[32], BlockDifficulty.ONE));
+        when(scoring.getPeer(third)).thenReturn(thirdStatus);
+        when(scoring.getBestPeerCandidates()).thenReturn(List.of(second));
+        state.newPeerStatus();
+        verify(events, never()).sendSkeletonRequest(eq(third), anyLong());
+
+        when(scoring.getBestPeerCandidates()).thenReturn(List.of(second, third));
+        state.tick(Duration.ofSeconds(1));
+        verify(events).sendSkeletonRequest(third, 0);
     }
 
     private void announce(Peer peer, long height) {
