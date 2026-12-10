@@ -307,7 +307,13 @@ public class SyncProcessor implements SyncEventsHandler {
     public void startBlockForwardSyncing(Peer peer) {
         NodeID nodeID = peer.getPeerNodeID();
         logger.info("Start syncing with node {}", nodeID);
-        byte[] bestBlockHash = peersInformation.getPeer(peer).getStatus().getBestBlockHash();
+        SyncPeerStatus peerStatus = peersInformation.getPeer(peer);
+        Status status = peerStatus == null ? null : peerStatus.getStatus();
+        if (status == null) {
+            onSyncIssue(peer, "Missing peer status before starting forward sync");
+            return;
+        }
+        byte[] bestBlockHash = status.getBestBlockHash();
         setSyncState(new CheckingBestHeaderSyncState(
                 syncConfiguration,
                 this,
@@ -326,7 +332,6 @@ public class SyncProcessor implements SyncEventsHandler {
         BlockHeader first = pendingHeaders.get(0).getFirst();
         Block parent = blockchain.getBlockByHash(first.getParentHash().getBytes());
         if (parent == null || parent.getNumber() != first.getNumber() - 1) {
-            consensusValidationMainchainView.setPendingHeaders(Collections.emptyMap());
             onSyncIssue(peer, "Connection point changed before downloading block {}", first.getNumber());
             return;
         }
@@ -374,7 +379,13 @@ public class SyncProcessor implements SyncEventsHandler {
     public void startFindingConnectionPoint(Peer peer) {
         NodeID peerId = peer.getPeerNodeID();
         logger.debug("Find connection point with node {}", peerId);
-        long bestBlockNumber = peersInformation.getPeer(peer).getStatus().getBestBlockNumber();
+        SyncPeerStatus peerStatus = peersInformation.getPeer(peer);
+        Status status = peerStatus == null ? null : peerStatus.getStatus();
+        if (status == null) {
+            onSyncIssue(peer, "Missing peer status before finding connection point");
+            return;
+        }
+        long bestBlockNumber = status.getBestBlockNumber();
         setSyncState(new FindingConnectionPointSyncState(
                 syncConfiguration, this, blockStore, peer, bestBlockNumber));
     }
@@ -412,6 +423,7 @@ public class SyncProcessor implements SyncEventsHandler {
         int pendingMessagesCount = pendingMessages.size();
         pendingMessages.clear();
         logger.trace("Pending {} CLEAR", pendingMessagesCount);
+        consensusValidationMainchainView.setPendingHeaders(Collections.emptyMap());
         // always that a syncing process ends unexpectedly the best block number is reset
         blockSyncService.setLastKnownBlockNumber(blockchain.getBestBlock().getNumber());
         peersInformation.clearOldFailedPeers();

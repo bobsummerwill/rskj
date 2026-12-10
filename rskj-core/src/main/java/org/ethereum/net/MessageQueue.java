@@ -104,7 +104,7 @@ public class MessageQueue {
         }, 10, 10, TimeUnit.MILLISECONDS);
     }
 
-    public void setChannel(Channel channel) {
+    public synchronized void setChannel(Channel channel) {
         this.channel = channel;
     }
 
@@ -135,8 +135,10 @@ public class MessageQueue {
     private synchronized void disconnect(DisconnectMessage msg) {
         if (!closed) {
             close();
-            ctx.writeAndFlush(msg);
-            ctx.close();
+            if (ctx != null) {
+                ctx.writeAndFlush(msg);
+                ctx.close();
+            }
         }
     }
 
@@ -202,6 +204,7 @@ public class MessageQueue {
 
     public synchronized void close() {
         closed = true;
+        hasPing = false;
         requestQueue.clear();
         respondQueue.clear();
         if (timerTask != null) {

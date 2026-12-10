@@ -441,7 +441,7 @@ public class NodeMessageHandler implements MessageHandler, InternalService, Runn
         }
     }
 
-    void updateSyncTime(long nowNanos) {
+    synchronized void updateSyncTime(long nowNanos) {
         Duration timeTick = Duration.ofNanos(nowNanos - lastTickNanos);
         if (queue.isEmpty() || timeTick.compareTo(Duration.ofSeconds(1)) >= 0) {
             lastTickNanos = nowNanos;

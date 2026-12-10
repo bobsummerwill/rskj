@@ -229,6 +229,26 @@ class DownloadingHeadersSyncStateTest {
         verify(events, never()).startDownloadingBodies(any(), any(), any());
     }
 
+    @Test
+    void invalidChunkBoundaryDifficultyAbortsAndClearsPendingHeaders() {
+        List<BlockIdentifier> chain = links(0, 1, 2);
+        skeletons.put(selected, chain);
+        skeletons.put(helper, chain);
+        DownloadingHeadersSyncState state = start();
+        ArgumentCaptor<Map<Keccak256, BlockHeader>> view = ArgumentCaptor.captor();
+        verify(mainchain).setPendingHeaders(view.capture());
+        BlockHeader first = header(1);
+        BlockHeader second = header(2);
+        when(parentValidation.validate(second, first)).thenReturn(false);
+
+        state.newBlockHeaders(helper, 2, List.of(second));
+        state.newBlockHeaders(selected, 1, List.of(first));
+
+        verify(events).onErrorSyncing(eq(selected), eq(EventType.INVALID_HEADER), anyString(), any());
+        verify(events, never()).startDownloadingBodies(any(), any(), any());
+        assertTrue(view.getValue().isEmpty());
+    }
+
     private DownloadingHeadersSyncState start() {
         return start(SyncConfiguration.IMMEDIATE_FOR_TESTING);
     }

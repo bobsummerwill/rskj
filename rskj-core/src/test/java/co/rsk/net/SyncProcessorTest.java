@@ -1071,6 +1071,49 @@ class SyncProcessorTest {
     }
 
     @Test
+    void expiredPeerStatusDuringBestHeaderCheckRestartsSyncCleanly() {
+        BlockChainBuilder builder = new BlockChainBuilder();
+        Blockchain local = builder.ofSize(0);
+        Blockchain remote = BlockChainBuilder.copyAndExtend(local, 2);
+        SimplePeer peer = new SimplePeer(new byte[]{1});
+        ChannelManager channels = mock(ChannelManager.class);
+        when(channels.getActivePeers()).thenReturn(List.of(peer));
+        PeerScoringManager scoring = getPeerScoringManager();
+        PeersInformation peers = new PeersInformation(channels, SyncConfiguration.IMMEDIATE_FOR_TESTING, local, scoring);
+        ConsensusValidationMainchainView view = mock(ConsensusValidationMainchainView.class);
+        SyncProcessor processor = new SyncProcessor(local, builder.getBlockStore(), view, mock(BlockSyncService.class),
+                SyncConfiguration.IMMEDIATE_FOR_TESTING, blockFactory, new DummyBlockValidationRule(), mock(SyncBlockValidatorRule.class),
+                DIFFICULTY_CALCULATOR, peers, mock(Genesis.class), mock(EthereumListener.class));
+
+        processor.processStatus(peer, StatusUtils.fromBlockchain(remote));
+        BlockHeadersRequestMessage bestRequest = (BlockHeadersRequestMessage) peer.getMessages().get(0);
+        // Simulate status expiry resetting the entry to a status-less SyncPeerStatus before the reply arrives.
+        peers.registerPeer(peer);
+
+        processor.processBlockHeadersResponse(peer, new BlockHeadersResponseMessage(
+                bestRequest.getId(), List.of(remote.getBestBlock().getHeader())));
+
+        Assertions.assertInstanceOf(PeerAndModeDecidingSyncState.class, processor.getSyncState());
+        Assertions.assertEquals(1, peer.getMessages().size());
+        verify(view).setPendingHeaders(Collections.emptyMap());
+        verify(scoring, never()).recordEvent(any(), any(), any(), anyString(), any());
+    }
+
+    @Test
+    void stopSyncingClearsPendingHeadersOnMainchainView() {
+        Blockchain local = new BlockChainBuilder().ofSize(0);
+        ConsensusValidationMainchainView view = mock(ConsensusValidationMainchainView.class);
+        SyncProcessor processor = new SyncProcessor(local, mock(BlockStore.class), view, mock(BlockSyncService.class),
+                SyncConfiguration.DEFAULT, blockFactory, new DummyBlockValidationRule(), mock(SyncBlockValidatorRule.class),
+                DIFFICULTY_CALCULATOR, new PeersInformation(getChannelManager(), SyncConfiguration.DEFAULT, local, getPeerScoringManager()),
+                mock(Genesis.class), mock(EthereumListener.class));
+
+        processor.stopSyncing();
+
+        verify(view).setPendingHeaders(Collections.emptyMap());
+    }
+
+    @Test
     void processSkeletonResponseWithTenBlockIdentifiers() {
         final NetBlockStore store = new NetBlockStore();
         Blockchain blockchain = new BlockChainBuilder().ofSize(0);

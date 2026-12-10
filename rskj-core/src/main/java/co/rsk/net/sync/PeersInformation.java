@@ -143,6 +143,10 @@ public class PeersInformation implements SnapshotPeersInformation {
         return true;
     }
 
+    private synchronized void expireOutboundRequests() {
+        expireOutboundRequests(nanoTime.getAsLong());
+    }
+
     private synchronized void expireOutboundRequests(long now) {
         while (!outboundRequests.isEmpty() && now - outboundRequests.getFirst().sentAtNanos >= OUTBOUND_RATE_WINDOW_NANOS) {
             NodeID id = outboundRequests.removeFirst().peerId;
@@ -286,7 +290,7 @@ public class PeersInformation implements SnapshotPeersInformation {
     }
 
     public void cleanExpired() {
-        expireOutboundRequests(nanoTime.getAsLong());
+        expireOutboundRequests();
         peerStatuses.values().removeIf(status -> !peerNotExpired(status));
     }
 

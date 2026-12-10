@@ -39,7 +39,7 @@ public class DownloadingSkeletonSyncState extends BaseSelectedPeerSyncState {
     private final PeersInformation peersInformation;
     private final long connectionPoint;
     private final Set<Peer> candidates = new LinkedHashSet<>();
-    private final Set<Peer> pending = new HashSet<>();
+    private final Set<Peer> pending = new LinkedHashSet<>();
     private final Map<Peer, List<BlockIdentifier>> skeletons = new HashMap<>();
     private Duration timeSinceSelectedAnswered = Duration.ZERO;
     private boolean requestsSent;
@@ -65,6 +65,10 @@ public class DownloadingSkeletonSyncState extends BaseSelectedPeerSyncState {
         for (Peer peer : candidates) {
             if (selectedPeer.equals(peer) || syncEventsHandler.tryAcquireForwardRequest(peer)) {
                 pending.add(peer);
+            }
+        }
+        for (Peer peer : List.copyOf(pending)) {
+            if (pending.contains(peer)) {
                 syncEventsHandler.sendSkeletonRequest(peer, connectionPoint);
             }
         }

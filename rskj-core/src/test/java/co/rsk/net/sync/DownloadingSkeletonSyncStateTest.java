@@ -124,6 +124,42 @@ class DownloadingSkeletonSyncStateTest {
         verify(events, never()).startDownloadingHeaders(any(), anyLong(), any());
     }
 
+    @Test
+    void synchronousSelectedReplyDuringOnEnterStillRequestsHelpersBeforeStartingHeaders() {
+        when(peers.getBestPeerCandidates()).thenReturn(List.of(helper));
+        DownloadingSkeletonSyncState state = new DownloadingSkeletonSyncState(SyncConfiguration.IMMEDIATE_FOR_TESTING,
+                events, peers, selected, 0);
+        doAnswer(invocation -> {
+            state.newSkeleton(skeleton, selected);
+            return null;
+        }).when(events).sendSkeletonRequest(selected, 0);
+
+        state.onEnter();
+
+        verify(events).sendSkeletonRequest(selected, 0);
+        verify(events).sendSkeletonRequest(helper, 0);
+        verify(events, never()).startDownloadingHeaders(any(), anyLong(), any());
+        state.newSkeleton(skeleton, helper);
+        verify(events).startDownloadingHeaders(eq(Map.of(selected, skeleton, helper, skeleton)), eq(0L), eq(selected));
+    }
+
+    @Test
+    void synchronousSelectedFailureDuringOnEnterSkipsHelperRequests() {
+        when(peers.getBestPeerCandidates()).thenReturn(List.of(helper));
+        DownloadingSkeletonSyncState state = new DownloadingSkeletonSyncState(SyncConfiguration.IMMEDIATE_FOR_TESTING,
+                events, peers, selected, 0);
+        doAnswer(invocation -> {
+            state.newSkeleton(List.of(), selected);
+            return null;
+        }).when(events).sendSkeletonRequest(selected, 0);
+
+        state.onEnter();
+
+        verify(events).sendSkeletonRequest(selected, 0);
+        verify(events, never()).sendSkeletonRequest(helper, 0);
+        verify(events).onErrorSyncing(eq(selected), eq(EventType.INVALID_MESSAGE), anyString(), any());
+    }
+
     private DownloadingSkeletonSyncState start(List<Peer> candidates) {
         when(peers.getBestPeerCandidates()).thenReturn(candidates);
         DownloadingSkeletonSyncState state = new DownloadingSkeletonSyncState(SyncConfiguration.IMMEDIATE_FOR_TESTING,

@@ -117,4 +117,17 @@ class MessageQueueTest {
         verify(task).cancel(false);
         verify(context, times(1)).writeAndFlush(any());
     }
+
+    @Test
+    void disconnectBeforeActivateClosesWithoutWriting() {
+        ScheduledExecutorService inactiveScheduler = mock(ScheduledExecutorService.class);
+        ChannelHandlerContext inactiveContext = mock(ChannelHandlerContext.class);
+        MessageQueue inactiveQueue = new MessageQueue(inactiveScheduler);
+
+        inactiveQueue.sendMessage(new PongMessage());
+        inactiveQueue.disconnect(ReasonCode.REQUESTED);
+        inactiveQueue.activate(inactiveContext);
+
+        verifyNoInteractions(inactiveScheduler, inactiveContext);
+    }
 }

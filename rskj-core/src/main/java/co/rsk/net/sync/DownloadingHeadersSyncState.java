@@ -131,6 +131,12 @@ public class DownloadingHeadersSyncState extends BaseSelectedPeerSyncState {
         completedChunks.set(index, ascending);
         ascending.forEach(header -> pendingHeadersByHash.put(header.getHash(), header));
         if (pendingChunks.isEmpty() && inFlight.isEmpty()) {
+            if (!chunkBoundariesAreValid()) {
+                pendingHeadersByHash.clear();
+                syncEventsHandler.onErrorSyncing(selectedPeer, EventType.INVALID_HEADER,
+                        "Invalid chunk boundary header from selected peer on {}", getClass());
+                return;
+            }
             syncEventsHandler.startDownloadingBodies(completedChunks, skeletons, selectedPeer);
             return;
         }
@@ -208,6 +214,19 @@ public class DownloadingHeadersSyncState extends BaseSelectedPeerSyncState {
             }
         }
         return null;
+    }
+
+    private boolean chunkBoundariesAreValid() {
+        for (int i = 1; i < completedChunks.size(); i++) {
+            BlockHeader parent = completedChunks.get(i - 1).getLast();
+            BlockHeader child = completedChunks.get(i).getFirst();
+            if (!parent.getHash().equals(child.getParentHash())
+                    || child.getNumber() != parent.getNumber() + 1
+                    || !blockParentValidationRule.validate(child, parent)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private boolean blockHeaderIsValid(BlockHeader header, BlockHeader parent) {
