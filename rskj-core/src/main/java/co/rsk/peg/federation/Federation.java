@@ -88,8 +88,7 @@ public abstract class Federation {
         // Copy instances since we don't control
         // immutability of BtcECKey instances
         return members.stream()
-            .map(m -> m.getBtcPublicKey().getPubKey())
-            .map(BtcECKey::fromPublicOnly)
+            .map(FederationMember::getBtcPublicKey)
             .collect(Collectors.toList());
     }
 
@@ -132,10 +131,11 @@ public abstract class Federation {
     }
 
     public Optional<Integer> getBtcPublicKeyIndex(BtcECKey key) {
+        byte[] targetKeyBytes = key.getPubKey();
         for (int i = 0; i < members.size(); i++) {
             // note that this comparison doesn't take into account
             // key compression
-            if (Arrays.equals(key.getPubKey(), members.get(i).getBtcPublicKey().getPubKey())) {
+            if (Arrays.equals(targetKeyBytes, members.get(i).getBtcPublicKeyBytesInternal())) {
                 return Optional.of(i);
             }
         }

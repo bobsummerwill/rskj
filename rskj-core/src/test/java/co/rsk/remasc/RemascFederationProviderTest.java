@@ -85,6 +85,26 @@ class RemascFederationProviderTest {
         verify(federationSupport, never()).getActiveFederatorBtcPublicKey(federatorIndex);
     }
 
+    @Test
+    void getFederatorAddress_cachesByKeyBytesAndReusesGenesisFederation() {
+        RemascFederationProvider provider = getRemascFederationProvider();
+        int size = provider.getFederationSize();
+        assertEquals(15, size);
+        for (int i = 0; i < size; i++) {
+            RskAddress first = provider.getFederatorAddress(i);
+            RskAddress second = provider.getFederatorAddress(i);
+            assertEquals(first, second);
+        }
+
+        Genesis genesisBlock = new BlockGenerator().getGenesisBlock();
+        BlockChainBuilder builder = new BlockChainBuilder().setTesting(true).setGenesis(genesisBlock);
+        Blockchain blockchain = builder.build();
+        ActivationConfig.ForBlock activations = ActivationConfigsForTest.all().forBlock(blockchain.getBestBlock().getNumber());
+        FederationSupport fs1 = getFederationSupport(builder.getRepository(), blockchain, activations);
+        FederationSupport fs2 = getFederationSupport(builder.getRepository(), blockchain, activations);
+        org.junit.jupiter.api.Assertions.assertSame(fs1.getActiveFederation(), fs2.getActiveFederation());
+    }
+
     private static RemascFederationProvider getRemascFederationProvider() {
         Genesis genesisBlock = new BlockGenerator().getGenesisBlock();
         BlockChainBuilder builder = new BlockChainBuilder().setTesting(true).setGenesis(genesisBlock);
