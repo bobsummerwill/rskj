@@ -25,7 +25,11 @@ import java.util.Optional;
 public class FindingConnectionPointSyncState extends BaseSelectedPeerSyncState {
 
     private final BlockStore blockStore;
-    private final ConnectionPointFinder connectionPointFinder;
+    private final long minNumber;
+    private final long peerBestBlockNumber;
+    private ConnectionPointFinder connectionPointFinder;
+    private boolean probingLocalTip;
+    private long probedHeight;
 
     public FindingConnectionPointSyncState(SyncConfiguration syncConfiguration,
                                            SyncEventsHandler syncEventsHandler,
@@ -33,17 +37,36 @@ public class FindingConnectionPointSyncState extends BaseSelectedPeerSyncState {
                                            Peer selectedPeer,
                                            long peerBestBlockNumber) {
         super(syncEventsHandler, syncConfiguration, selectedPeer);
-        long minNumber = blockStore.getMinNumber();
-
+        this.minNumber = blockStore.getMinNumber();
+        this.peerBestBlockNumber = peerBestBlockNumber;
         this.blockStore = blockStore;
-        this.connectionPointFinder = new ConnectionPointFinder(
-                minNumber,
-                peerBestBlockNumber);
+
+        long localMax = Math.min(blockStore.getMaxNumber(), peerBestBlockNumber);
+        if (localMax > this.minNumber) {
+            this.probingLocalTip = true;
+            this.probedHeight = localMax;
+            this.connectionPointFinder = new ConnectionPointFinder(this.minNumber, localMax);
+        } else {
+            this.probingLocalTip = false;
+            this.probedHeight = -1L;
+            this.connectionPointFinder = new ConnectionPointFinder(this.minNumber, peerBestBlockNumber);
+        }
     }
 
     @Override
     public void newConnectionPointData(byte[] hash) {
         boolean knownBlock = isKnownBlock(hash);
+        if (probingLocalTip) {
+            probingLocalTip = false;
+            if (knownBlock) {
+                syncEventsHandler.startDownloadingSkeleton(probedHeight, selectedPeer);
+                return;
+            }
+            this.resetTimeElapsed();
+            trySendRequest();
+            return;
+        }
+
         Optional<Long> cp = connectionPointFinder.getConnectionPoint();
         if (cp.isPresent()) {
             if (knownBlock) {
@@ -76,7 +99,8 @@ public class FindingConnectionPointSyncState extends BaseSelectedPeerSyncState {
     }
 
     private void trySendRequest() {
-        syncEventsHandler.sendBlockHashRequest(selectedPeer, connectionPointFinder.getFindingHeight());
+        long height = probingLocalTip ? probedHeight : connectionPointFinder.getFindingHeight();
+        syncEventsHandler.sendBlockHashRequest(selectedPeer, height);
     }
 
     @Override

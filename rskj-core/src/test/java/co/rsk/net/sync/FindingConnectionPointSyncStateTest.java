@@ -87,4 +87,46 @@ class FindingConnectionPointSyncStateTest {
                         "Timeout waiting requests on {}", FindingConnectionPointSyncState.class);
     }
 
+    @Test
+    void probesLocalTipFirstAndFindsConnectionPointInOneRoundTrip() {
+        when(blockStore.getMinNumber()).thenReturn(0L);
+        when(blockStore.getMaxNumber()).thenReturn(500L);
+        when(blockStore.isBlockExist(any())).thenReturn(true);
+
+        FindingConnectionPointSyncState target = new FindingConnectionPointSyncState(
+                syncConfiguration,
+                syncEventsHandler,
+                blockStore,
+                peer,
+                9_000_000L);
+
+        target.onEnter();
+        verify(syncEventsHandler, times(1)).sendBlockHashRequest(peer, 500L);
+
+        target.newConnectionPointData(new byte[32]);
+        verify(syncEventsHandler, times(1)).startDownloadingSkeleton(500L, peer);
+        verifyNoMoreInteractions(syncEventsHandler);
+    }
+
+    @Test
+    void fallsBackToBoundedBinarySearchWhenLocalTipNotKnown() {
+        when(blockStore.getMinNumber()).thenReturn(0L);
+        when(blockStore.getMaxNumber()).thenReturn(500L);
+        when(blockStore.isBlockExist(any())).thenReturn(false);
+
+        FindingConnectionPointSyncState target = new FindingConnectionPointSyncState(
+                syncConfiguration,
+                syncEventsHandler,
+                blockStore,
+                peer,
+                9_000_000L);
+
+        target.onEnter();
+        verify(syncEventsHandler, times(1)).sendBlockHashRequest(peer, 500L);
+
+        target.newConnectionPointData(new byte[32]);
+        // Next probe must be midpoint of [0, 500] = 250, NOT midpoint of [0, 9_000_000]
+        verify(syncEventsHandler, times(1)).sendBlockHashRequest(peer, 250L);
+    }
+
 }
