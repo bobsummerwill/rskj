@@ -45,7 +45,7 @@ public class PeerAndModeDecidingSyncState extends BaseSyncState {
 
     @Override
     public void newPeerStatus() {
-        if (peersInformation.count() >= syncConfiguration.getExpectedPeers()) {
+        if (peersInformation.countActivePeersWithStatus() >= syncConfiguration.getExpectedPeers()) {
             tryStartSyncing();
         }
     }
@@ -53,7 +53,7 @@ public class PeerAndModeDecidingSyncState extends BaseSyncState {
     @Override
     public void tick(Duration duration) {
         peersInformation.cleanExpired();
-        if (peersInformation.count() == 0) {
+        if (peersInformation.countActivePeersWithStatus() == 0) {
             resetTimeElapsed();
             return;
         }

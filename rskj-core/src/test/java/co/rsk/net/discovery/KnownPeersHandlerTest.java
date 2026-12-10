@@ -17,6 +17,7 @@
  */
 package co.rsk.net.discovery;
 
+import co.rsk.util.IpUtils;
 import co.rsk.util.SimpleFileWriter;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -27,6 +28,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.io.FileWriter;
 import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
@@ -82,6 +85,23 @@ class KnownPeersHandlerTest {
         assertEquals(2, peers.size());
         assertTrue(peers.contains("192.168.1.1"));
         assertTrue(peers.contains("192.168.1.2"));
+    }
+
+    @Test
+    void malformedSavedPeersLeaveBootstrapAvailable() throws IOException {
+        Path file = tempDir.resolve("lastPeers.properties");
+        Files.writeString(file, "peer=\\u12");
+
+        assertTrue(new KnownPeersHandler(file).readPeers().isEmpty());
+    }
+
+    @Test
+    void savedIpv6EndpointCanBeUsedForBootstrap() throws IOException {
+        Path file = tempDir.resolve("lastPeers.properties");
+        Files.writeString(file, "peer=2001:db8:0:0:0:0:0:1:5050");
+
+        List<String> saved = new KnownPeersHandler(file).readPeers();
+        assertEquals(List.of(new InetSocketAddress("2001:db8::1", 5050)), IpUtils.parseAddresses(saved));
     }
 
 }

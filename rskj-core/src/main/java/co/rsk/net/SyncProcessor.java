@@ -26,6 +26,8 @@ import co.rsk.scoring.EventType;
 import co.rsk.validators.BlockHeaderValidationRule;
 import co.rsk.validators.SyncBlockValidatorRule;
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.cache.Cache;
+import com.google.common.cache.CacheBuilder;
 import org.apache.commons.lang3.ArrayUtils;
 import org.ethereum.core.*;
 import org.ethereum.crypto.HashUtil;
@@ -40,6 +42,7 @@ import javax.annotation.Nullable;
 import java.net.InetAddress;
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -68,6 +71,7 @@ public class SyncProcessor implements SyncEventsHandler {
 
     private final PeersInformation peersInformation;
     private final Map<Long, MessageInfo> pendingMessages;
+    private final Cache<Long, NodeID> retiredSkeletonRequests;
     private final AtomicBoolean isSyncing = new AtomicBoolean();
     private final SnapshotProcessor snapshotProcessor;
     private final AtomicLong lastRequestId = new AtomicLong();
@@ -120,6 +124,9 @@ public class SyncProcessor implements SyncEventsHandler {
         this.difficultyRule = new DifficultyRule(difficultyCalculator);
         this.genesis = genesis;
         this.ethereumListener = ethereumListener;
+        this.retiredSkeletonRequests = CacheBuilder.newBuilder().maximumSize(MAX_PENDING_MESSAGES)
+                .expireAfterWrite(Math.max(0, syncConfiguration.getTimeoutWaitingRequest().getSeconds()), TimeUnit.SECONDS)
+                .build();
         this.pendingMessages = Collections.synchronizedMap(new LinkedHashMap<>() {
             @Override
             protected boolean removeEldestEntry(Map.Entry<Long, MessageInfo> eldest) {
@@ -150,7 +157,7 @@ public class SyncProcessor implements SyncEventsHandler {
         MessageType messageType = message.getMessageType();
         if (takePendingResponse(peer, messageId, messageType)) {
             syncState.newSkeleton(message.getBlockIdentifiers(), peer);
-        } else {
+        } else if (!retiredSkeletonRequests.asMap().remove(messageId, peer.getPeerNodeID())) {
             notifyUnexpectedMessageToPeerScoring(peer, "skeleton");
         }
     }
@@ -354,6 +361,7 @@ public class SyncProcessor implements SyncEventsHandler {
 
     @Override
     public void startDownloadingHeaders(Map<Peer, List<BlockIdentifier>> skeletons, long connectionPoint, Peer peer) {
+        retirePendingSkeletonRequests();
         setSyncState(new DownloadingHeadersSyncState(
                 syncConfiguration,
                 this,
@@ -421,6 +429,7 @@ public class SyncProcessor implements SyncEventsHandler {
     @Override
     public void stopSyncing() {
         int pendingMessagesCount = pendingMessages.size();
+        retirePendingSkeletonRequests();
         pendingMessages.clear();
         logger.trace("Pending {} CLEAR", pendingMessagesCount);
         consensusValidationMainchainView.setPendingHeaders(Collections.emptyMap());
@@ -488,6 +497,18 @@ public class SyncProcessor implements SyncEventsHandler {
     private void setSyncState(SyncState syncState) {
         this.syncState = syncState;
         this.syncState.onEnter();
+    }
+
+    // A helper can answer after the skeleton grace window or after the last body was imported.
+    private void retirePendingSkeletonRequests() {
+        pendingMessages.entrySet().removeIf(entry -> {
+            MessageInfo request = entry.getValue();
+            if (request.type != MessageType.SKELETON_RESPONSE_MESSAGE || request.peer == null) {
+                return false;
+            }
+            retiredSkeletonRequests.put(entry.getKey(), request.peer.getPeerNodeID());
+            return true;
+        });
     }
 
     private void notifyUnexpectedMessageToPeerScoring(Peer peer, String messageType) {

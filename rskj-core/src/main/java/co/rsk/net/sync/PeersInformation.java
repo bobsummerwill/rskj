@@ -160,6 +160,10 @@ public class PeersInformation implements SnapshotPeersInformation {
         return peerStatuses.size();
     }
 
+    int countActivePeersWithStatus() {
+        return Math.toIntExact(getTrustedPeers().count());
+    }
+
     public int countIf(Predicate<SyncPeerStatus> predicate) {
         long count = peerStatuses.values().stream()
                 .filter(predicate)
@@ -231,14 +235,11 @@ public class PeersInformation implements SnapshotPeersInformation {
         return peerStatuses.entrySet().stream()
                 .filter(e -> peerNotExpired(e.getValue()))
                 .filter(e -> activeNodes.contains(e.getKey()))
+                .filter(e -> e.getValue().getStatus() != null && e.getValue().getStatus().getTotalDifficulty() != null)
                 .filter(e -> peerScoringManager.hasGoodReputation(e.getKey().getPeerNodeID()));
     }
 
     private boolean isMyDifficultyLowerThan(Status peerStatus, boolean strictLower) {
-        if (peerStatus == null) {
-            return false;
-        }
-
         BlockChainStatus myStatus = blockchain.getStatus();
         return strictLower ? myStatus.hasLowerTotalDifficultyThan(peerStatus) : myStatus.hasLowerOrSameTotalDifficultyThan(peerStatus);
     }

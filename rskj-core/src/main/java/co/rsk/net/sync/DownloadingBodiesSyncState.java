@@ -19,6 +19,7 @@ package co.rsk.net.sync;
 
 import co.rsk.net.BlockProcessResult;
 import co.rsk.net.BlockSyncService;
+import co.rsk.net.NodeID;
 import co.rsk.net.Peer;
 import co.rsk.net.Status;
 import co.rsk.net.messages.BodyResponseMessage;
@@ -29,18 +30,20 @@ import org.ethereum.core.BlockFactory;
 import org.ethereum.core.BlockHeader;
 import org.ethereum.core.BlockIdentifier;
 import org.ethereum.core.Blockchain;
-import org.ethereum.util.ByteUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.PriorityQueue;
 import java.util.Queue;
 import java.util.Set;
@@ -55,9 +58,12 @@ public class DownloadingBodiesSyncState extends BaseSyncState {
     private final SyncBlockValidatorRule blockValidationRule;
     private final BlockSyncService blockSyncService;
     private final int maxInFlightPerPeer;
+    private final long connectionPoint;
     private final List<ChunkWork> allChunks = new ArrayList<>();
     private final Map<Peer, PeerDownload> downloads = new LinkedHashMap<>();
-    private final Set<Peer> excludedPeers = new HashSet<>();
+    // Each node gets one skeleton lookup per phase, across connection changes.
+    private final Set<NodeID> queriedPeers = new HashSet<>();
+    private final Map<Peer, Duration> pendingSkeletons = new LinkedHashMap<>();
 
     public DownloadingBodiesSyncState(SyncConfiguration syncConfiguration,
                                       SyncEventsHandler syncEventsHandler,
@@ -76,25 +82,16 @@ public class DownloadingBodiesSyncState extends BaseSyncState {
         this.blockSyncService = blockSyncService;
         this.maxInFlightPerPeer = Math.max(1, syncConfiguration.getMaxRequestedBodies());
 
-        for (int index = 0; index < pendingHeaders.size(); index++) {
-            Deque<BlockHeader> headers = pendingHeaders.get(index);
-            if (headers.isEmpty()) {
-                continue;
-            }
-            BlockHeader tip = headers.getLast();
-            Queue<BlockHeader> chunk = new PriorityQueue<>(headers.size(), Comparator.comparingLong(BlockHeader::getNumber));
-            chunk.addAll(headers);
-            allChunks.add(new ChunkWork(tip.getNumber(), chunk));
-            for (Map.Entry<Peer, List<BlockIdentifier>> entry : skeletons.entrySet()) {
-                List<BlockIdentifier> skeleton = entry.getValue();
-                if (skeleton.size() > index + 1) {
-                    BlockIdentifier link = skeleton.get(index + 1);
-                    if (link.getNumber() == tip.getNumber() && ByteUtil.fastEquals(link.getHash(), tip.getHash().getBytes())) {
-                        downloads.computeIfAbsent(entry.getKey(), peer -> new PeerDownload()).chunks.add(chunk);
-                    }
-                }
+        for (Deque<BlockHeader> headers : pendingHeaders) {
+            if (!headers.isEmpty()) {
+                allChunks.add(new ChunkWork(headers));
             }
         }
+        connectionPoint = allChunks.isEmpty() ? 0 : allChunks.get(0).headers.element().getNumber() - 1;
+        skeletons.forEach((peer, skeleton) -> {
+            queriedPeers.add(peer.getPeerNodeID());
+            enrollPeer(peer, skeleton);
+        });
     }
 
     @Override
@@ -137,6 +134,7 @@ public class DownloadingBodiesSyncState extends BaseSyncState {
         }
 
         download.inFlight.remove(message.getId());
+        pending.chunk.remainingBodies--;
         fillPipeline(peer, download);
         if (download.inFlight.isEmpty()) {
             checkForRemainingWork();
@@ -151,29 +149,29 @@ public class DownloadingBodiesSyncState extends BaseSyncState {
     }
 
     private void restorePeerWork(Peer peer) {
-        excludedPeers.add(peer);
         PeerDownload removed = downloads.remove(peer);
         if (removed == null) {
             return;
         }
         for (PendingBody pending : removed.inFlight.values()) {
-            pending.chunk.add(pending.header);
+            pending.chunk.headers.add(pending.header);
         }
     }
 
     private void fillPipeline(Peer peer, PeerDownload download) {
-        for (Queue<BlockHeader> chunk : download.chunks) {
-            while (!chunk.isEmpty() && download.inFlight.size() < maxInFlightPerPeer) {
-                BlockHeader header = chunk.element();
+        for (ChunkWork chunk : download.chunks) {
+            while (!chunk.headers.isEmpty() && download.inFlight.size() < maxInFlightPerPeer) {
+                BlockHeader header = chunk.headers.element();
                 if (blockchain.getBlockByHash(header.getHash().getBytes()) != null) {
-                    chunk.remove();
+                    chunk.headers.remove();
+                    chunk.remainingBodies--;
                     continue;
                 }
                 if (!syncEventsHandler.tryAcquireForwardRequest(peer)) {
                     return;
                 }
                 long id = syncEventsHandler.sendBodyRequest(peer, header);
-                chunk.remove();
+                chunk.headers.remove();
                 download.inFlight.put(id, new PendingBody(header, chunk, timeElapsed));
             }
             if (download.inFlight.size() == maxInFlightPerPeer) {
@@ -189,45 +187,50 @@ public class DownloadingBodiesSyncState extends BaseSyncState {
 
     @Override
     public void newPeerStatus() {
-        if (enrollNewPeers()) {
-            startDownloading();
+        OptionalLong firstRemainingTipHeight = allChunks.stream().filter(ChunkWork::hasRemainingBodies)
+                .mapToLong(chunk -> chunk.tip.getNumber()).findFirst();
+        if (downloads.isEmpty() || firstRemainingTipHeight.isEmpty()) {
+            return;
         }
-    }
-
-    private boolean enrollNewPeers() {
-        if (allChunks.isEmpty()) {
-            return false;
-        }
-        List<Peer> candidates = peersInformation.getBestPeerCandidates();
-        if (candidates == null || candidates.isEmpty()) {
-            return false;
-        }
-        boolean enrolledAny = false;
-        for (Peer candidate : candidates) {
-            if (downloads.containsKey(candidate) || excludedPeers.contains(candidate)) {
+        for (Peer candidate : peersInformation.getBestPeerCandidates()) {
+            NodeID id = candidate.getPeerNodeID();
+            if (queriedPeers.contains(id)) {
                 continue;
             }
             SyncPeerStatus peerStatus = peersInformation.getPeer(candidate);
             Status status = peerStatus != null ? peerStatus.getStatus() : null;
-            if (status == null) {
-                continue;
-            }
-            long peerBestBlockNumber = status.getBestBlockNumber();
-            PeerDownload download = null;
-            for (ChunkWork chunk : allChunks) {
-                if (!chunk.headers().isEmpty() && peerBestBlockNumber >= chunk.tipBlockNumber()) {
-                    if (download == null) {
-                        download = new PeerDownload();
-                    }
-                    download.chunks.add(chunk.headers());
-                }
-            }
-            if (download != null) {
-                downloads.put(candidate, download);
-                enrolledAny = true;
+            if (status != null && status.getBestBlockNumber() >= firstRemainingTipHeight.getAsLong()
+                    && syncEventsHandler.tryAcquireForwardRequest(candidate)) {
+                queriedPeers.add(id);
+                pendingSkeletons.put(candidate, timeElapsed);
+                syncEventsHandler.sendSkeletonRequest(candidate, connectionPoint);
             }
         }
-        return enrolledAny;
+    }
+
+    @Override
+    public void newSkeleton(List<BlockIdentifier> skeleton, Peer peer) {
+        if (pendingSkeletons.remove(peer) == null) {
+            return;
+        }
+        if (peersInformation.getBestPeerCandidates().contains(peer)) {
+            enrollPeer(peer, skeleton);
+        }
+        startDownloading();
+    }
+
+    private void enrollPeer(Peer peer, List<BlockIdentifier> skeleton) {
+        Map<Long, byte[]> advertisedHashes = new HashMap<>();
+        for (int i = 1; i < skeleton.size() && i <= syncConfiguration.getMaxSkeletonChunks(); i++) {
+            BlockIdentifier link = skeleton.get(i);
+            advertisedHashes.put(link.getNumber(), link.getHash());
+        }
+        for (ChunkWork chunk : allChunks) {
+            byte[] advertisedHash = advertisedHashes.get(chunk.tip.getNumber());
+            if (chunk.hasRemainingBodies() && Arrays.equals(chunk.tip.getHash().getBytes(), advertisedHash)) {
+                downloads.computeIfAbsent(peer, ignored -> new PeerDownload()).chunks.add(chunk);
+            }
+        }
     }
 
     private void startDownloading() {
@@ -237,10 +240,15 @@ public class DownloadingBodiesSyncState extends BaseSyncState {
 
     private void checkForRemainingWork() {
         for (PeerDownload download : downloads.values()) {
-            if (!download.inFlight.isEmpty() || download.chunks.stream().anyMatch(chunk -> !chunk.isEmpty())) {
+            if (download.chunks.stream().anyMatch(ChunkWork::hasRemainingBodies)) {
                 return;
             }
         }
+        downloads.clear();
+        if (!pendingSkeletons.isEmpty() && allChunks.stream().anyMatch(ChunkWork::hasRemainingBodies)) {
+            return;
+        }
+        pendingSkeletons.clear();
         syncEventsHandler.stopSyncing();
     }
 
@@ -248,6 +256,7 @@ public class DownloadingBodiesSyncState extends BaseSyncState {
     public void tick(Duration duration) {
         timeElapsed = timeElapsed.plus(duration);
         Duration deadline = timeElapsed.minus(syncConfiguration.getTimeoutWaitingRequest());
+        pendingSkeletons.values().removeIf(sentAt -> sentAt.compareTo(deadline) <= 0);
         List<Peer> expired = downloads.entrySet().stream()
                 .filter(entry -> entry.getValue().hasExpiredRequest(deadline))
                 .map(Map.Entry::getKey).toList();
@@ -260,7 +269,7 @@ public class DownloadingBodiesSyncState extends BaseSyncState {
 
     private static class PeerDownload {
         // Peers advertising the same chunk draw from one queue, including retried headers.
-        private final List<Queue<BlockHeader>> chunks = new ArrayList<>();
+        private final List<ChunkWork> chunks = new ArrayList<>();
         private final Map<Long, PendingBody> inFlight = new LinkedHashMap<>();
 
         private boolean hasExpiredRequest(Duration deadline) {
@@ -268,7 +277,23 @@ public class DownloadingBodiesSyncState extends BaseSyncState {
         }
     }
 
-    private record ChunkWork(long tipBlockNumber, Queue<BlockHeader> headers) { }
+    private static class ChunkWork {
+        private final BlockHeader tip;
+        private final Queue<BlockHeader> headers;
+        // Includes bodies in flight, which can return to this queue after peer failure.
+        private int remainingBodies;
 
-    private record PendingBody(BlockHeader header, Queue<BlockHeader> chunk, Duration sentAt) { }
+        private ChunkWork(Deque<BlockHeader> headers) {
+            this.tip = headers.getLast();
+            this.headers = new PriorityQueue<>(headers.size(), Comparator.comparingLong(BlockHeader::getNumber));
+            this.headers.addAll(headers);
+            this.remainingBodies = headers.size();
+        }
+
+        private boolean hasRemainingBodies() {
+            return remainingBodies > 0;
+        }
+    }
+
+    private record PendingBody(BlockHeader header, ChunkWork chunk, Duration sentAt) { }
 }

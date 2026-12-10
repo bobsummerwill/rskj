@@ -232,6 +232,23 @@ class PeersInformationTest {
         fresh.forEach(peer -> Assertions.assertSame(status, peers.getPeer(peer).getStatus()));
     }
 
+    @Test
+    void candidatesRequireReportedDifficulty() {
+        PeersInformation peers = new PeersInformation(channelManager, SyncConfiguration.DEFAULT, blockchain, peerScoringManager);
+        Peer legacy = peerWithId(1);
+        Peer current = peerWithId(2);
+        Peer noStatus = peerWithId(3);
+        peers.registerPeer(legacy, new Status(20, new byte[32]));
+        peers.registerPeer(current, new Status(10, new byte[32], new byte[32], BlockDifficulty.ONE));
+        peers.getOrRegisterPeer(noStatus);
+        Mockito.when(channelManager.getActivePeers()).thenReturn(List.of(legacy, current, noStatus));
+        Mockito.when(peerScoringManager.hasGoodReputation(Mockito.any(NodeID.class))).thenReturn(true);
+        Mockito.when(blockchain.getStatus()).thenReturn(new BlockChainStatus(null, BlockDifficulty.ZERO));
+
+        Assertions.assertEquals(List.of(current), peers.getBestPeerCandidates());
+        Assertions.assertEquals(1, peers.countActivePeersWithStatus());
+    }
+
     private Peer peerWithId(int id) {
         Peer peer = Mockito.mock(Peer.class);
         Mockito.when(peer.getPeerNodeID()).thenReturn(new NodeID(new byte[]{(byte) id}));

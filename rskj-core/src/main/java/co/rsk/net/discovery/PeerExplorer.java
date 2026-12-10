@@ -389,6 +389,12 @@ public class PeerExplorer {
     @VisibleForTesting
     FindNodePeerMessage sendFindNode(Node node) {
         InetSocketAddress nodeAddress = node.getAddress();
+        for (PeerDiscoveryRequest request : pendingFindNodeRequests.values()) {
+            if (request.getRelatedNode().getId().equals(node.getId()) && request.getAddress().equals(nodeAddress)
+                    && !request.hasExpired()) {
+                return (FindNodePeerMessage) request.getMessage();
+            }
+        }
         String id = UUID.randomUUID().toString();
         FindNodePeerMessage findNodePeerMessage = FindNodePeerMessage.create(this.key.getNodeId(), id, this.key, this.networkId);
 
@@ -443,8 +449,8 @@ public class PeerExplorer {
 
         logger.trace("clean - Cleaning obsolete requests");
         this.purgeRequests();
-        if (this.establishedConnections.size() < LOW_PEER_BOOTSTRAP_THRESHOLD) {
-            this.update();
+        if (!establishedConnections.isEmpty() && establishedConnections.size() < LOW_PEER_BOOTSTRAP_THRESHOLD) {
+            askForMoreNodes(getNodes());
         }
     }
 
@@ -528,11 +534,11 @@ public class PeerExplorer {
     }
 
     private void removeConnection(Node node) {
-        this.establishedConnections.remove(node.getId());
-        this.distanceTable.removeNode(node);
-        this.knownHosts.remove(node.getAddressAsString());
-
-        logger.info("removeConnection - Removed peer: [{}]. Total num of peers: [{}]", node, this.establishedConnections.size());
+        if (this.establishedConnections.remove(node.getId(), node)) {
+            this.distanceTable.removeNode(node);
+            this.knownHosts.remove(node.getAddressAsString(), node.getId());
+            logger.info("removeConnection - Removed peer: [{}]. Total num of peers: [{}]", node, this.establishedConnections.size());
+        }
     }
 
     private void addConnection(PongPeerMessage message, String ip, int port) {
@@ -548,6 +554,15 @@ public class PeerExplorer {
 
         if (isLocalNode) {
             return;
+        }
+
+        Node previous = establishedConnections.get(senderNode.getId());
+        if (previous != null) {
+            if (previous.getAddress().equals(senderNode.getAddress())) {
+                updateEntry(previous);
+                return;
+            }
+            removeConnection(previous);
         }
 
         if (!this.allowMultipleConnectionsPerHostPort) {

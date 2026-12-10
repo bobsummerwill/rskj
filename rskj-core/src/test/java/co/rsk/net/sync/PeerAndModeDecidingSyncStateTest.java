@@ -18,6 +18,8 @@
 
 package co.rsk.net.sync;
 
+import co.rsk.core.BlockDifficulty;
+import co.rsk.core.bc.BlockChainStatus;
 import co.rsk.net.NodeID;
 import co.rsk.net.Peer;
 import co.rsk.net.Status;
@@ -27,11 +29,13 @@ import org.ethereum.TestUtils;
 import org.ethereum.core.Block;
 import org.ethereum.core.Blockchain;
 import org.ethereum.db.BlockStore;
+import org.ethereum.net.server.ChannelManager;
 import org.ethereum.util.RskMockFactory;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -45,7 +49,7 @@ class PeerAndModeDecidingSyncStateTest {
         SimpleSyncEventsHandler syncEventsHandler = new SimpleSyncEventsHandler();
 
         PeersInformation peersInformation = mock(PeersInformation.class);
-        when(peersInformation.count()).thenReturn(1,2,3,4,5);
+        when(peersInformation.countActivePeersWithStatus()).thenReturn(1,2,3,4,5);
 
         BlockStore blockStore = mock(BlockStore.class);
         Block bestBlock = mock(Block.class);
@@ -74,7 +78,7 @@ class PeerAndModeDecidingSyncStateTest {
         SimpleSyncEventsHandler syncEventsHandler = new SimpleSyncEventsHandler();
 
         PeersInformation knownPeers = mock(PeersInformation.class);
-        when(knownPeers.count()).thenReturn(0);
+        when(knownPeers.countActivePeersWithStatus()).thenReturn(0);
         when(knownPeers.getBestPeer()).thenReturn(Optional.empty());
 
         SyncState syncState = new PeerAndModeDecidingSyncState(syncConfiguration, syncEventsHandler, knownPeers, mock(BlockStore.class));
@@ -89,7 +93,7 @@ class PeerAndModeDecidingSyncStateTest {
         SyncEventsHandler syncEventsHandler = mock(SyncEventsHandler.class);
 
         PeersInformation peersInformation = mock(PeersInformation.class);
-        when(peersInformation.count()).thenReturn(1);
+        when(peersInformation.countActivePeersWithStatus()).thenReturn(1);
         when(peersInformation.getBestPeer()).thenReturn(Optional.of(mock(Peer.class)));
 
         Status status = mock(Status.class);
@@ -187,7 +191,7 @@ class PeerAndModeDecidingSyncStateTest {
                 peersInformation,
                 blockStore);
 
-        when(peersInformation.count()).thenReturn(syncConfiguration.getExpectedPeers() + 1);
+        when(peersInformation.countActivePeersWithStatus()).thenReturn(syncConfiguration.getExpectedPeers() + 1);
         Peer peer = mock(Peer.class);
         when(peersInformation.getBestPeer()).thenReturn(Optional.of(peer));
 
@@ -209,7 +213,7 @@ class PeerAndModeDecidingSyncStateTest {
                 peersInformation,
                 blockStore);
 
-        when(peersInformation.count()).thenReturn(syncConfiguration.getExpectedPeers() + 1);
+        when(peersInformation.countActivePeersWithStatus()).thenReturn(syncConfiguration.getExpectedPeers() + 1);
         Peer peer = mock(Peer.class);
         when(peersInformation.getBestPeer()).thenReturn(Optional.of(peer));
 
@@ -233,7 +237,7 @@ class PeerAndModeDecidingSyncStateTest {
                 peersInformation,
                 blockStore);
 
-        when(peersInformation.count()).thenReturn(syncConfiguration.getExpectedPeers() + 1);
+        when(peersInformation.countActivePeersWithStatus()).thenReturn(syncConfiguration.getExpectedPeers() + 1);
         Peer peer = mock(Peer.class);
         when(peersInformation.getBestPeer()).thenReturn(Optional.of(peer));
 
@@ -265,7 +269,7 @@ class PeerAndModeDecidingSyncStateTest {
                 peersInformation,
                 blockStore);
 
-        when(peersInformation.count()).thenReturn(syncConfiguration.getExpectedPeers() + 1);
+        when(peersInformation.countActivePeersWithStatus()).thenReturn(syncConfiguration.getExpectedPeers() + 1);
         Peer peer = mock(Peer.class);
         when(peersInformation.getBestPeer()).thenReturn(Optional.of(peer));
 
@@ -308,16 +312,43 @@ class PeerAndModeDecidingSyncStateTest {
         when(peersInformation.getPeer(peer)).thenReturn(syncPeerStatus);
 
         // Boot time with 0 peers must not consume the peer-wait timeout
-        when(peersInformation.count()).thenReturn(0);
+        when(peersInformation.countActivePeersWithStatus()).thenReturn(0);
         syncState.tick(Duration.ofSeconds(30));
         verify(syncEventsHandler, never()).startBlockForwardSyncing(any());
 
         // Once peer #1 arrives, sync must still wait the full timeoutWaitingPeers (10s)
-        when(peersInformation.count()).thenReturn(1);
+        when(peersInformation.countActivePeersWithStatus()).thenReturn(1);
         syncState.tick(Duration.ofSeconds(9));
         verify(syncEventsHandler, never()).startBlockForwardSyncing(any());
 
         syncState.tick(Duration.ofSeconds(1));
         verify(syncEventsHandler).startBlockForwardSyncing(peer);
+    }
+
+    @Test
+    void disconnectingTheLastPeerRestartsTheWaitEvenWithCachedStatus() {
+        SyncConfiguration config = new SyncConfiguration(5, 10, 30, 5, 20, 192, 20, 10, 0, false, false, 0);
+        ChannelManager channels = mock(ChannelManager.class);
+        Peer peer = new SimplePeer(new byte[]{1});
+        Blockchain blockchain = mock(Blockchain.class);
+        Block bestBlock = mock(Block.class);
+        when(blockchain.getStatus()).thenReturn(new BlockChainStatus(bestBlock, BlockDifficulty.ZERO));
+        BlockStore store = mock(BlockStore.class);
+        when(store.getBestBlock()).thenReturn(bestBlock);
+        PeersInformation peers = new PeersInformation(channels, config, blockchain, RskMockFactory.getPeerScoringManager());
+        peers.registerPeer(peer, new Status(100, new byte[32], new byte[32], BlockDifficulty.ONE));
+        SyncEventsHandler events = mock(SyncEventsHandler.class);
+        SyncState state = new PeerAndModeDecidingSyncState(config, events, peers, store);
+
+        when(channels.getActivePeers()).thenReturn(List.of(peer));
+        state.tick(Duration.ofSeconds(9));
+        when(channels.getActivePeers()).thenReturn(List.of());
+        state.tick(Duration.ofSeconds(30));
+        when(channels.getActivePeers()).thenReturn(List.of(peer));
+        state.newPeerStatus();
+        state.tick(Duration.ofSeconds(9));
+        verify(events, never()).startBlockForwardSyncing(any());
+        state.tick(Duration.ofSeconds(1));
+        verify(events).startBlockForwardSyncing(peer);
     }
 }

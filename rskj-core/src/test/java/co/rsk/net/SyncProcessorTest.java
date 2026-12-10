@@ -15,6 +15,7 @@ import co.rsk.net.sync.*;
 import co.rsk.net.utils.StatusUtils;
 import co.rsk.peg.BridgeSupportFactory;
 import co.rsk.peg.RepositoryBtcBlockStoreWithCache;
+import co.rsk.scoring.EventType;
 import co.rsk.scoring.PeerScoringManager;
 import co.rsk.test.builders.BlockChainBuilder;
 import co.rsk.validators.*;
@@ -263,13 +264,13 @@ class SyncProcessorTest {
                 mock(EthereumListener.class));
 
         List<SimplePeer> senders = new ArrayList<>();
+        when(channelManager.getActivePeers()).thenAnswer(invocation -> new ArrayList<>(senders));
         Random random = new Random(SyncProcessor.class.hashCode());
         int lessPeers = SyncConfiguration.DEFAULT.getExpectedPeers() - 1;
         for (int i = 0; i < lessPeers; i++) {
             NodeID nodeID = new NodeID(TestUtils.generateBytesFromRandom(random,32));
             SimplePeer sender = new SimplePeer(nodeID);
             senders.add(sender);
-            when(channelManager.getActivePeers()).thenReturn(Collections.singletonList(sender));
         }
 
         Assertions.assertTrue(senders.stream().map(SimplePeer::getMessages).allMatch(List::isEmpty));
@@ -286,10 +287,8 @@ class SyncProcessorTest {
         SimplePeer lastSender = new SimplePeer();
         Assertions.assertFalse(processor.getKnownPeersNodeIDs().contains(lastSender.getPeerNodeID()));
 
-        processor.processStatus(lastSender, status);
-
-        // now test with all senders
         senders.add(lastSender);
+        processor.processStatus(lastSender, status);
         Set<NodeID> ids = processor.getKnownPeersNodeIDs();
 
         Assertions.assertTrue(ids.contains(lastSender.getPeerNodeID()));
@@ -1051,6 +1050,61 @@ class SyncProcessorTest {
     }
 
     @Test
+    void lateSkeletonRepliesBelongToThePhaseThatRequestedThem() {
+        BlockChainBuilder builder = new BlockChainBuilder();
+        Blockchain local = builder.ofSize(0);
+        Blockchain remote = BlockChainBuilder.copyAndExtend(local, 2);
+        SimplePeer selected = new SimplePeer(new byte[]{1});
+        SimplePeer helper = new SimplePeer(new byte[]{2});
+        ChannelManager channels = mock(ChannelManager.class);
+        when(channels.getActivePeers()).thenReturn(List.of(selected, helper));
+        SyncConfiguration syncConfig = new SyncConfiguration(1, 1, 30, 5, 5, 192, 1, 10, 0, false, false, 0);
+        PeerScoringManager scoring = getPeerScoringManager();
+        PeersInformation peers = new PeersInformation(channels, syncConfig, local, scoring);
+        Status status = StatusUtils.fromBlockchain(remote);
+        peers.registerPeer(helper, status);
+        BlockSyncService blocks = new BlockSyncService(config, new NetBlockStore(), local, new BlockNodeInformation(),
+                syncConfig, DummyBlockValidator.VALID_RESULT_INSTANCE);
+        SyncProcessor processor = new SyncProcessor(local, builder.getBlockStore(), mock(ConsensusValidationMainchainView.class),
+                blocks, syncConfig, blockFactory, new DummyBlockValidationRule(), new SyncBlockValidatorRule(
+                        new BlockUnclesHashValidationRule(), new BlockRootValidationRule(config.getActivationConfig())),
+                DIFFICULTY_CALCULATOR, peers, mock(Genesis.class), mock(EthereumListener.class));
+
+        processor.startDownloadingSkeleton(0, selected);
+        SkeletonRequestMessage initial = (SkeletonRequestMessage) helper.getMessages().get(0);
+        SkeletonRequestMessage fromSelected = (SkeletonRequestMessage) selected.getMessages().get(0);
+        List<BlockIdentifier> links = buildSkeleton(remote, 0, 192, 1);
+        processor.processSkeletonResponse(selected, new SkeletonResponseMessage(fromSelected.getId(), links));
+        processor.onTimePassed(Duration.ofSeconds(2));
+        BlockHeadersRequestMessage headers = (BlockHeadersRequestMessage) selected.getMessages().get(1);
+        Block one = remote.getBlockByNumber(1);
+        Block two = remote.getBlockByNumber(2);
+        processor.processBlockHeadersResponse(selected, new BlockHeadersResponseMessage(headers.getId(), List.of(two.getHeader(), one.getHeader())));
+        processor.processStatus(helper, status);
+        SkeletonRequestMessage lookup = (SkeletonRequestMessage) helper.getMessages().get(1);
+        processor.processSkeletonResponse(helper, new SkeletonResponseMessage(initial.getId(), links));
+        Assertions.assertEquals(2, helper.getMessages().size());
+        Assertions.assertTrue(processor.getExpectedResponses().containsKey(lookup.getId()));
+
+        BodyRequestMessage firstBody = (BodyRequestMessage) selected.getMessages().get(2);
+        processor.processBodyResponse(selected, new BodyResponseMessage(firstBody.getId(), one.getTransactionsList(),
+                one.getUncleList(), one.getHeader().getExtension()));
+        BodyRequestMessage lastBody = (BodyRequestMessage) selected.getMessages().get(3);
+        processor.processBodyResponse(selected, new BodyResponseMessage(lastBody.getId(), two.getTransactionsList(),
+                two.getUncleList(), two.getHeader().getExtension()));
+        Assertions.assertEquals(two.getHash(), local.getBestBlock().getHash());
+        Assertions.assertTrue(processor.getExpectedResponses().isEmpty());
+
+        SkeletonResponseMessage late = new SkeletonResponseMessage(lookup.getId(), links);
+        processor.processSkeletonResponse(selected, late);
+        verify(scoring).recordEvent(eq(selected.getPeerNodeID()), any(), eq(EventType.UNEXPECTED_MESSAGE), anyString(), any());
+        processor.processSkeletonResponse(helper, late);
+        verify(scoring, never()).recordEvent(eq(helper.getPeerNodeID()), any(), eq(EventType.UNEXPECTED_MESSAGE), anyString(), any());
+        processor.processSkeletonResponse(helper, late);
+        verify(scoring).recordEvent(eq(helper.getPeerNodeID()), any(), eq(EventType.UNEXPECTED_MESSAGE), anyString(), any());
+    }
+
+    @Test
     void changedConnectionPointRestartsBeforeAnyBodiesAreRequested() {
         Blockchain local = new BlockChainBuilder().ofSize(0);
         SimplePeer peer = new SimplePeer(new byte[]{1});
@@ -1244,7 +1298,9 @@ class SyncProcessorTest {
         SimplePeer peer = new SimplePeer(new byte[] { 0x01 });
         BlockStore blockStore = mock(BlockStore.class);
         BlockNodeInformation nodeInformation = new BlockNodeInformation();
-        PeersInformation peersInformation = spy(new PeersInformation(getChannelManager(), SyncConfiguration.IMMEDIATE_FOR_TESTING, blockchain, RskMockFactory.getPeerScoringManager()));
+        ChannelManager channels = mock(ChannelManager.class);
+        when(channels.getActivePeers()).thenReturn(List.of(peer));
+        PeersInformation peersInformation = new PeersInformation(channels, SyncConfiguration.IMMEDIATE_FOR_TESTING, blockchain, RskMockFactory.getPeerScoringManager());
         TestSystemProperties config = new TestSystemProperties();
         BlockSyncService blockSyncService = new BlockSyncService(config, store, blockchain, nodeInformation, SyncConfiguration.IMMEDIATE_FOR_TESTING, DummyBlockValidator.VALID_RESULT_INSTANCE);
         EthereumListener listener = mock(EthereumListener.class);
@@ -1260,19 +1316,9 @@ class SyncProcessorTest {
                 mock(Genesis.class),
                 listener);
 
-        peersInformation.getOrRegisterPeer(peer);
-
-        Block block = mock(Block.class);
-        doReturn(1L).when(block).getNumber();
-        doReturn(Keccak256.ZERO_HASH).when(block).getHash();
+        Block block = blockchain.getBestBlock();
         doReturn(block).when(blockStore).getBestBlock();
-        doReturn(Optional.of(peer)).when(peersInformation).getBestPeer();
-        SyncPeerStatus peerStatus = mock(SyncPeerStatus.class);
-        Status status = mock(Status.class);
-        doReturn(status).when(peerStatus).getStatus();
-        doReturn(peerStatus).when(peersInformation).getPeer(peer);
-
-        processor.getSyncState().newPeerStatus();
+        processor.processStatus(peer, StatusUtils.fromBlockchain(BlockChainBuilder.copyAndExtend(blockchain, 1)));
         verify(listener).onLongSyncStarted();
 
         doReturn(1L).when(blockStore).getMinNumber();

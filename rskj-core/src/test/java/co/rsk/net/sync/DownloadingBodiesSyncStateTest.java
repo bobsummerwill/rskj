@@ -251,25 +251,27 @@ class DownloadingBodiesSyncStateTest {
 
     @Test
     void enrollsNewlyConnectedPeerMidPhaseToShareRemainingBodies() {
-        BlockHeader one = header(1);
-        BlockHeader two = header(2);
-        BlockHeader three = header(3);
-        skeletons.put(first, skeleton(three));
-        DownloadingBodiesSyncState state = start(List.of(chunk(one, two, three)));
-        // maxRequestedBodies=2 so first has blocks 1 and 2 in flight; block 3 is still queued
-        verify(events).sendBodyRequest(first, one);
-        verify(events).sendBodyRequest(first, two);
+        BlockHeader firstHeader = header(193);
+        BlockHeader secondHeader = header(194);
+        BlockHeader tip = header(195);
+        List<BlockIdentifier> matching = List.of(new BlockIdentifier(new byte[32], 192), new BlockIdentifier(tip.getHash().getBytes(), 195));
+        skeletons.put(first, matching);
+        DownloadingBodiesSyncState state = start(List.of(chunk(firstHeader, secondHeader, tip)));
+        verify(events).sendBodyRequest(first, firstHeader);
+        verify(events).sendBodyRequest(first, secondHeader);
         verify(events, never()).sendBodyRequest(eq(second), any());
 
-        SyncPeerStatus secondStatus = mock(SyncPeerStatus.class);
-        Status status = mock(Status.class);
-        when(status.getBestBlockNumber()).thenReturn(10L);
-        when(secondStatus.getStatus()).thenReturn(status);
-        when(scoring.getBestPeerCandidates()).thenReturn(List.of(first, second));
-        when(scoring.getPeer(second)).thenReturn(secondStatus);
-
+        announce(second, 195);
+        when(events.tryAcquireForwardRequest(second)).thenReturn(false, true, true);
         state.newPeerStatus();
-        verify(events).sendBodyRequest(second, three);
+        verify(events, never()).sendSkeletonRequest(eq(second), anyLong());
+        state.newPeerStatus();
+        state.newPeerStatus();
+        verify(events).sendSkeletonRequest(second, 192);
+        verify(events, never()).sendBodyRequest(eq(second), any());
+        state.newSkeleton(matching, second);
+        state.newSkeleton(matching, second);
+        verify(events).sendBodyRequest(second, tip);
 
         state.newBody(response(1), first);
         state.newBody(response(2), first);
@@ -282,24 +284,178 @@ class DownloadingBodiesSyncStateTest {
         BlockHeader one = header(1);
         BlockHeader two = header(2);
         BlockHeader three = header(3);
-        skeletons.put(first, skeleton(three));
-        DownloadingBodiesSyncState state = start(List.of(chunk(one, two, three)));
-
-        SyncPeerStatus secondStatus = mock(SyncPeerStatus.class);
-        Status status = mock(Status.class);
-        when(status.getBestBlockNumber()).thenReturn(10L);
-        when(secondStatus.getStatus()).thenReturn(status);
-        when(scoring.getBestPeerCandidates()).thenReturn(List.of(first, second));
-        when(scoring.getPeer(second)).thenReturn(secondStatus);
-
+        BlockHeader four = header(4);
+        BlockHeader five = header(5);
+        skeletons.put(first, skeleton(five));
+        DownloadingBodiesSyncState state = start(List.of(chunk(one, two, three, four, five)));
+        announce(second, 10);
         state.newPeerStatus();
-        verify(events, times(1)).sendBodyRequest(second, three);
+        state.newSkeleton(skeleton(five), second);
+        state.tick(Duration.ofSeconds(2));
+        state.newBody(response(1), first);
+        state.newBody(response(2), first);
 
-        // Time out second's request; second must be excluded and not re-enrolled on subsequent ticks
-        state.tick(Duration.ofSeconds(3));
+        state.tick(Duration.ofSeconds(1));
         verify(scoring).reportEventToPeerScoring(eq(second), eq(EventType.TIMEOUT_MESSAGE), anyString(), any());
         state.newPeerStatus();
-        verify(events, times(1)).sendBodyRequest(second, three);
+        Peer reconnected = mock(Peer.class);
+        when(reconnected.getPeerNodeID()).thenReturn(new NodeID(new byte[]{2}));
+        announce(reconnected, 10);
+        state.newPeerStatus();
+        verify(events).sendSkeletonRequest(second, 0);
+        verify(events, never()).sendSkeletonRequest(eq(reconnected), anyLong());
+        verify(events, never()).stopSyncing();
+        verify(events).sendBodyRequest(first, three);
+        state.newBody(response(5), first);
+        verify(events).sendBodyRequest(first, four);
+        state.newBody(response(6), first);
+        state.newBody(response(7), first);
+        verify(events).stopSyncing();
+    }
+
+    @Test
+    void heightCannotOverrideAKnownForkOrAMissingChunkHash() {
+        BlockHeader one = header(1);
+        BlockHeader two = header(2);
+        BlockHeader three = header(3);
+        skeletons.put(first, skeleton(three));
+        skeletons.put(second, List.of(new BlockIdentifier(new byte[32], 0), new BlockIdentifier(new byte[32], 3)));
+        DownloadingBodiesSyncState state = start(List.of(chunk(one, two, three)));
+        announce(second, 10);
+        state.newPeerStatus();
+        verify(events, never()).sendSkeletonRequest(eq(second), anyLong());
+        verify(events, never()).sendBodyRequest(eq(second), any());
+
+        Peer late = mock(Peer.class);
+        when(late.getPeerNodeID()).thenReturn(new NodeID(new byte[]{3}));
+        announce(late, 10);
+        state.newPeerStatus();
+        state.newSkeleton(List.of(new BlockIdentifier(new byte[32], 0), new BlockIdentifier(null, 3)), late);
+        state.newPeerStatus();
+        verify(events).sendSkeletonRequest(late, 0);
+        verify(events, never()).sendBodyRequest(eq(late), any());
+        verify(events, never()).stopSyncing();
+    }
+
+    @Test
+    void onlyActivePeersWithSufficientHeightCanJoin() {
+        BlockHeader one = header(1);
+        BlockHeader two = header(2);
+        BlockHeader three = header(3);
+        skeletons.put(first, skeleton(three));
+        DownloadingBodiesSyncState state = start(List.of(chunk(one, two, three)));
+        when(scoring.getBestPeerCandidates()).thenReturn(List.of(second));
+        state.newPeerStatus();
+        announce(second, 2);
+        state.newPeerStatus();
+        verify(events, never()).sendSkeletonRequest(eq(second), anyLong());
+
+        announce(second, 3);
+        state.newPeerStatus();
+        when(scoring.getBestPeerCandidates()).thenReturn(List.of(first));
+        state.newSkeleton(skeleton(three), second);
+        verify(events).sendSkeletonRequest(second, 0);
+        verify(events, never()).sendBodyRequest(eq(second), any());
+        verify(events, never()).stopSyncing();
+    }
+
+    @Test
+    void aLatePeerOnlyDownloadsChunksWithMatchingTips() {
+        BlockHeader one = header(1);
+        BlockHeader two = header(2);
+        BlockHeader three = header(3);
+        BlockHeader four = header(4);
+        skeletons.put(first, skeleton(three, four));
+        DownloadingBodiesSyncState state = start(List.of(chunk(one, two, three), chunk(four)));
+        announce(second, 4);
+        state.newPeerStatus();
+        List<BlockIdentifier> otherFork = skeleton(one, three);
+        otherFork.add(new BlockIdentifier(new byte[32], 4));
+        state.newSkeleton(otherFork, second);
+        state.newBody(response(3), second);
+
+        verify(events).sendBodyRequest(second, three);
+        verify(events, never()).sendBodyRequest(second, four);
+        verify(events, never()).stopSyncing();
+    }
+
+    @Test
+    void aPeerJoiningWhileTheQueueDrainsCanRecoverAnInvalidBody() {
+        BlockHeader one = header(1);
+        skeletons.put(first, skeleton(one));
+        DownloadingBodiesSyncState state = start(List.of(chunk(one)));
+        announce(second, 1);
+        state.newPeerStatus();
+        state.newSkeleton(skeleton(one), second);
+        verify(events, never()).sendBodyRequest(eq(second), any());
+
+        when(validation.isValid(block)).thenReturn(false, true);
+        state.newBody(response(1), first);
+        verify(events).sendBodyRequest(second, one);
+        announce(first, 10);
+        state.newPeerStatus();
+        verify(events, never()).sendSkeletonRequest(eq(first), anyLong());
+        verify(events, never()).stopSyncing();
+        state.newBody(response(2), second);
+        verify(events).stopSyncing();
+    }
+
+    @Test
+    void absentSkeletonCannotHoldACompletedPhaseOpen() {
+        BlockHeader one = header(1);
+        skeletons.put(first, skeleton(one));
+        DownloadingBodiesSyncState state = start(List.of(chunk(one)));
+        announce(second, 1);
+        state.newPeerStatus();
+        state.newBody(response(1), first);
+        state.newSkeleton(skeleton(one), second);
+        state.newPeerStatus();
+        verify(events).sendSkeletonRequest(second, 0);
+        verify(events, never()).sendBodyRequest(eq(second), any());
+        verify(events).stopSyncing();
+    }
+
+    @Test
+    void matchingSkeletonCanTakeOverAfterTheLastDownloaderTimesOut() {
+        BlockHeader one = header(1);
+        skeletons.put(first, skeleton(one));
+        DownloadingBodiesSyncState state = start(List.of(chunk(one)));
+        state.tick(Duration.ofSeconds(2));
+        announce(second, 1);
+        state.newPeerStatus();
+        state.tick(Duration.ofSeconds(1));
+        state.newPeerStatus();
+        verify(events, never()).stopSyncing();
+
+        state.newSkeleton(skeleton(one), second);
+        verify(events).sendSkeletonRequest(second, 0);
+        verify(events).sendBodyRequest(second, one);
+        state.newBody(response(2), second);
+        verify(events).stopSyncing();
+    }
+
+    @Test
+    void lastDownloadCanWaitOnlyUntilTheOutstandingSkeletonDeadline() {
+        BlockHeader one = header(1);
+        skeletons.put(first, skeleton(one));
+        DownloadingBodiesSyncState state = start(List.of(chunk(one)));
+        state.tick(Duration.ofSeconds(2));
+        announce(second, 1);
+        state.newPeerStatus();
+        state.tick(Duration.ofSeconds(1));
+        verify(events, never()).stopSyncing();
+
+        state.tick(Duration.ofSeconds(2));
+        state.newSkeleton(skeleton(one), second);
+        verify(events, never()).sendBodyRequest(eq(second), any());
+        verify(events).stopSyncing();
+    }
+
+    private void announce(Peer peer, long height) {
+        SyncPeerStatus peerStatus = new SyncPeerStatus();
+        peerStatus.setStatus(new Status(height, new byte[32], new byte[32], BlockDifficulty.ONE));
+        when(scoring.getBestPeerCandidates()).thenReturn(List.of(peer));
+        when(scoring.getPeer(peer)).thenReturn(peerStatus);
     }
 
     private DownloadingBodiesSyncState start(List<Deque<BlockHeader>> chunks) {

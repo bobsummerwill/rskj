@@ -523,20 +523,18 @@ class PeerExplorerTest {
         List<DiscoveryEvent> sentEvents = channel.getEventsWritten();
         assertEquals(0, sentEvents.size());
 
-        // We establish a connection but we dont send the findnode message.
+        // Establish a connection and keep the lookup ID for the matching response.
         peerExplorer.startConversationWithNewNodes();
         PongPeerMessage incomingPongMessage = PongPeerMessage.create(HOST_1, PORT_1, ((PingPeerMessage) sentEvents.get(0).getMessage()).getMessageId(), key1, NETWORK_ID1);
         DiscoveryEvent incomingPongEvent = new DiscoveryEvent(incomingPongMessage, new InetSocketAddress(HOST_1, PORT_1));
+        channel.clearEvents();
         channel.channelRead0(ctx, incomingPongEvent);
+        FindNodePeerMessage findNodePeerMessage = (FindNodePeerMessage) channel.getEventsWritten().get(0).getMessage();
         channel.clearEvents();
         channel.channelRead0(ctx, neighborsEvent);
         sentEvents = channel.getEventsWritten();
         assertEquals(0, sentEvents.size());
 
-        // We send a findNode first
-        channel.clearEvents();
-        peerExplorer.sendFindNode(node1);
-        FindNodePeerMessage findNodePeerMessage = (FindNodePeerMessage) channel.getEventsWritten().get(0).getMessage();
         neighborsPeerMessage = NeighborsPeerMessage.create(newNodes, findNodePeerMessage.getMessageId(), key1, NETWORK_ID1);
         neighborsEvent = new DiscoveryEvent(neighborsPeerMessage, new InetSocketAddress(HOST_1, PORT_1));
         channel.clearEvents();
@@ -648,6 +646,99 @@ class PeerExplorerTest {
         assertEquals(0, peerExplorer.getChallengeManager().activeChallengesCount());
 
         peerExplorer.dispose();
+    }
+
+    @Test
+    void cleaningWithoutPeersPreservesTheScheduledBootRetries() {
+        ECKey key = ECKey.fromPrivate(Hex.decode(KEY_2));
+        Node local = new Node(key.getNodeId(), HOST_2, PORT_2);
+        PeerExplorer explorer = new PeerExplorer(List.of(), local, new NodeDistanceTable(1, 1, local), key,
+                TIMEOUT, UPDATE, CLEAN, NETWORK_ID1, mock(PeerScoringManager.class), true, 2);
+        explorer.start(false);
+        try {
+            explorer.clean();
+            explorer.clean();
+            assertEquals(0, explorer.getRetryCounter());
+            explorer.update();
+            explorer.clean();
+            assertEquals(1, explorer.getRetryCounter());
+        } finally {
+            explorer.dispose();
+        }
+    }
+
+    @Test
+    void bootstrapLookupsWaitForThePreviousLookupAndIgnorePulsePongs() {
+        ECKey localKey = ECKey.fromPrivate(Hex.decode(KEY_2));
+        ECKey remoteKey = ECKey.fromPrivate(Hex.decode(KEY_3));
+        Node local = new Node(localKey.getNodeId(), HOST_2, PORT_2);
+        Node remote = new Node(remoteKey.getNodeId(), HOST_3, PORT_3);
+        PeerExplorer explorer = new PeerExplorer(List.of(), local, new NodeDistanceTable(1, 4, local), localKey,
+                TIMEOUT, UPDATE, CLEAN, NETWORK_ID1, mock(PeerScoringManager.class), true, 2);
+        UDPTestChannel channel = new UDPTestChannel(mock(Channel.class), explorer);
+        explorer.setUDPChannel(channel);
+        explorer.start(false);
+        try {
+            PingPeerMessage ping = explorer.sendPing(remote.getAddress(), 1, remote);
+            channel.clearEvents();
+            DiscoveryEvent pong = pongFor(ping, remoteKey, remote.getAddress());
+            explorer.handleMessage(pong);
+            assertEquals(1, channel.getEventsWritten().size());
+            DiscoveryEvent lookup = channel.getEventsWritten().get(0);
+            FindNodePeerMessage findNode = assertInstanceOf(FindNodePeerMessage.class, lookup.getMessage());
+            assertEquals(remote.getAddress(), lookup.getAddress());
+
+            channel.clearEvents();
+            explorer.handleMessage(pong);
+            explorer.clean();
+            assertTrue(channel.getEventsWritten().isEmpty());
+            explorer.update();
+            assertEquals(1, channel.getEventsWritten().size());
+            PingPeerMessage pulse = (PingPeerMessage) channel.getEventsWritten().get(0).getMessage();
+            channel.clearEvents();
+            NeighborsPeerMessage neighbors = NeighborsPeerMessage.create(List.of(), findNode.getMessageId(), remoteKey, NETWORK_ID1);
+            explorer.handleMessage(new DiscoveryEvent(neighbors, remote.getAddress()));
+            explorer.handleMessage(pongFor(pulse, remoteKey, remote.getAddress()));
+            assertTrue(channel.getEventsWritten().isEmpty());
+
+            explorer.clean();
+            explorer.clean();
+            assertEquals(1, channel.getEventsWritten().size());
+            assertEquals(DiscoveryMessageType.FIND_NODE, channel.getEventsWritten().get(0).getMessage().getMessageType());
+        } finally {
+            explorer.dispose();
+        }
+    }
+
+    @Test
+    void movingOnePeerToANewAddressSavesOnlyItsCurrentEndpoint() {
+        ECKey localKey = ECKey.fromPrivate(Hex.decode(KEY_2));
+        ECKey remoteKey = ECKey.fromPrivate(Hex.decode(KEY_3));
+        Node local = new Node(localKey.getNodeId(), HOST_2, PORT_2);
+        Node remote = new Node(remoteKey.getNodeId(), HOST_3, PORT_3);
+        Node moved = new Node(remoteKey.getNodeId(), HOST_4, PORT_4);
+        NodeDistanceTable table = new NodeDistanceTable(1, 4, local);
+        KnownPeersHandler saved = mock(KnownPeersHandler.class);
+        PeerExplorer explorer = new PeerExplorer(List.of(), local, table, localKey, TIMEOUT, UPDATE, CLEAN,
+                NETWORK_ID1, mock(PeerScoringManager.class), true, 2, saved);
+        explorer.setUDPChannel(mock(UDPChannel.class));
+        explorer.start(false);
+        try {
+            PingPeerMessage first = explorer.sendPing(remote.getAddress(), 1, remote);
+            explorer.handleMessage(pongFor(first, remoteKey, remote.getAddress()));
+            PingPeerMessage second = explorer.sendPing(moved.getAddress(), 1, moved);
+            explorer.handleMessage(pongFor(second, remoteKey, moved.getAddress()));
+            assertEquals(List.of(moved), explorer.getNodes());
+            assertEquals(Set.of(moved), table.getAllNodes());
+        } finally {
+            explorer.dispose();
+        }
+        verify(saved).savePeers(Map.of("NodeID{" + NODE_ID_3 + "}", "127.0.0.4:44038"));
+    }
+
+    private static DiscoveryEvent pongFor(PingPeerMessage ping, ECKey key, InetSocketAddress address) {
+        PongPeerMessage pong = PongPeerMessage.create(address.getHostString(), address.getPort(), ping.getMessageId(), key, NETWORK_ID1);
+        return new DiscoveryEvent(pong, address);
     }
 
     @Test
