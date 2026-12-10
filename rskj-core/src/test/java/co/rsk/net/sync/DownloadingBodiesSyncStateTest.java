@@ -234,13 +234,106 @@ class DownloadingBodiesSyncStateTest {
         timeElapsedByPeer.put(peer, Duration.ofSeconds(2));
         TestUtils.setInternalState(state, "timeElapsedByPeer", timeElapsedByPeer);
 
-        Map<Peer, Long> messagesByPeers = new HashMap<>();
-        messagesByPeers.put(peer, messageId);
+        Map<Peer, Set<Long>> messagesByPeers = new HashMap<>();
+        messagesByPeers.put(peer, new LinkedHashSet<>(Collections.singletonList(messageId)));
         TestUtils.setInternalState(state, "messagesByPeers", messagesByPeers);
 
         state.tick(Duration.ofSeconds(1));
         verify(peersInformation, times(1))
                 .reportEventToPeerScoring(peer, EventType.TIMEOUT_MESSAGE,
                         "Timeout waiting body on {}", DownloadingBodiesSyncState.class);
+    }
+
+    @Test
+    void onEnterPipelinesUpToMaxRequestedBodiesPerPeer() {
+        SyncConfiguration cfg = new SyncConfiguration(1, 1, 3, 1, 5, 192, 4, 10, 0, false, false, 0);
+        Deque<BlockHeader> chunk = new ArrayDeque<>();
+        List<BlockHeader> headers = new ArrayList<>();
+        for (int i = 1; i <= 6; i++) {
+            BlockHeader h = mock(BlockHeader.class);
+            byte[] hashBytes = new byte[32];
+            hashBytes[0] = (byte) i;
+            when(h.getHash()).thenReturn(new co.rsk.crypto.Keccak256(hashBytes));
+            when(h.getNumber()).thenReturn((long) i);
+            chunk.add(h);
+            headers.add(h);
+        }
+        List<Deque<BlockHeader>> pendingHeaders = new ArrayList<>();
+        pendingHeaders.add(chunk);
+
+        Map<Peer, List<org.ethereum.core.BlockIdentifier>> skeletons = new HashMap<>();
+        org.ethereum.core.BlockIdentifier id0 = new org.ethereum.core.BlockIdentifier(new byte[32], 0L);
+        org.ethereum.core.BlockIdentifier id1 = new org.ethereum.core.BlockIdentifier(headers.get(5).getHash().getBytes(), 6L);
+        skeletons.put(peer, Arrays.asList(id0, id1));
+
+        java.util.concurrent.atomic.AtomicLong reqId = new java.util.concurrent.atomic.AtomicLong(1L);
+        when(syncEventsHandler.sendBodyRequest(eq(peer), any(BlockHeader.class)))
+                .thenAnswer(inv -> reqId.getAndIncrement());
+
+        DownloadingBodiesSyncState state = new DownloadingBodiesSyncState(cfg,
+                syncEventsHandler,
+                peersInformation,
+                blockchain,
+                blockFactory,
+                blockSyncService,
+                syncBlockValidatorRule,
+                pendingHeaders,
+                skeletons);
+
+        state.onEnter();
+        verify(syncEventsHandler, times(4)).sendBodyRequest(eq(peer), any(BlockHeader.class));
+    }
+
+    @Test
+    void timeoutRestoresAllInFlightHeadersAndReassignsToOtherPeer() throws UnknownHostException {
+        SyncConfiguration cfg = new SyncConfiguration(1, 1, 3, 1, 5, 192, 3, 10, 0, false, false, 0);
+        Peer peer2 = mock(Peer.class);
+        when(peer2.getPeerNodeID()).thenReturn(new NodeID(new byte[]{3}));
+        when(peer2.getAddress()).thenReturn(InetAddress.getByName("127.0.0.2"));
+
+        Deque<BlockHeader> chunk = new ArrayDeque<>();
+        List<BlockHeader> headers = new ArrayList<>();
+        for (int i = 1; i <= 4; i++) {
+            BlockHeader h = mock(BlockHeader.class);
+            byte[] hashBytes = new byte[32];
+            hashBytes[0] = (byte) i;
+            when(h.getHash()).thenReturn(new co.rsk.crypto.Keccak256(hashBytes));
+            when(h.getNumber()).thenReturn((long) i);
+            chunk.add(h);
+            headers.add(h);
+        }
+        List<Deque<BlockHeader>> pendingHeaders = new ArrayList<>();
+        pendingHeaders.add(chunk);
+
+        Map<Peer, List<org.ethereum.core.BlockIdentifier>> skeletons = new LinkedHashMap<>();
+        org.ethereum.core.BlockIdentifier id0 = new org.ethereum.core.BlockIdentifier(new byte[32], 0L);
+        org.ethereum.core.BlockIdentifier id1 = new org.ethereum.core.BlockIdentifier(headers.get(3).getHash().getBytes(), 4L);
+        skeletons.put(peer, Arrays.asList(id0, id1));
+        skeletons.put(peer2, Arrays.asList(id0, id1));
+
+        java.util.concurrent.atomic.AtomicLong reqId = new java.util.concurrent.atomic.AtomicLong(1L);
+        when(syncEventsHandler.sendBodyRequest(any(Peer.class), any(BlockHeader.class)))
+                .thenAnswer(inv -> reqId.getAndIncrement());
+
+        DownloadingBodiesSyncState state = new DownloadingBodiesSyncState(cfg,
+                syncEventsHandler,
+                peersInformation,
+                blockchain,
+                blockFactory,
+                blockSyncService,
+                syncBlockValidatorRule,
+                pendingHeaders,
+                skeletons);
+
+        state.onEnter();
+        // peer grabbed the single chunk and pipelined 3 headers; peer2 is inactive
+        verify(syncEventsHandler, times(3)).sendBodyRequest(eq(peer), any(BlockHeader.class));
+        verify(syncEventsHandler, never()).sendBodyRequest(eq(peer2), any(BlockHeader.class));
+
+        // Time out peer -> all 3 in-flight headers restored and peer2 picks up the chunk
+        state.tick(Duration.ofSeconds(3));
+        verify(peersInformation, times(1)).reportEventToPeerScoring(eq(peer), eq(EventType.TIMEOUT_MESSAGE), anyString(), eq(DownloadingBodiesSyncState.class));
+        verify(syncEventsHandler, times(3)).sendBodyRequest(eq(peer2), any(BlockHeader.class));
+        verify(syncEventsHandler, never()).stopSyncing();
     }
 }
