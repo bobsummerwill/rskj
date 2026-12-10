@@ -23,6 +23,7 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.ethereum.core.BlockHeader;
@@ -43,7 +44,8 @@ import co.rsk.validators.BlockHeaderValidationRule;
 
 public class DownloadingHeadersSyncState extends BaseSelectedPeerSyncState {
 
-    private static final int MAX_IN_FLIGHT_HEADER_CHUNKS = 8;
+    private static final int MAX_IN_FLIGHT_HEADER_CHUNKS_PER_PEER = 8;
+    private static final int MAX_TOTAL_IN_FLIGHT_HEADER_CHUNKS = 20;
 
     private final Map<Peer, List<BlockIdentifier>> skeletons;
     private final List<Deque<BlockHeader>> pendingHeaders;
@@ -53,9 +55,13 @@ public class DownloadingHeadersSyncState extends BaseSelectedPeerSyncState {
     private Map<Keccak256, BlockHeader> pendingHeadersByHash;
     private final List<ChunkDescriptor> plannedChunks;
     private final Map<Keccak256, Integer> inFlightChunkIndexByHash;
+    private final Map<Keccak256, Peer> inFlightPeerByHash;
+    private final Map<Peer, Integer> inFlightCountByPeer;
+    private final Set<Peer> excludedPeers;
     private final List<Deque<BlockHeader>> completedChunks;
-    private int nextChunkToRequest;
+    private final Deque<Integer> pendingChunkIndices;
     private int completedChunkCount;
+    private int peerRoundRobinCursor;
 
     public DownloadingHeadersSyncState(
             SyncConfiguration syncConfiguration,
@@ -78,9 +84,13 @@ public class DownloadingHeadersSyncState extends BaseSelectedPeerSyncState {
         this.pendingHeadersByHash = new ConcurrentHashMap<>();
         this.plannedChunks = new ArrayList<>();
         this.inFlightChunkIndexByHash = new java.util.HashMap<>();
+        this.inFlightPeerByHash = new java.util.HashMap<>();
+        this.inFlightCountByPeer = new java.util.HashMap<>();
+        this.excludedPeers = new java.util.HashSet<>();
         this.completedChunks = new ArrayList<>();
-        this.nextChunkToRequest = 0;
+        this.pendingChunkIndices = new ArrayDeque<>();
         this.completedChunkCount = 0;
+        this.peerRoundRobinCursor = 0;
         mainchainView.setPendingHeaders(pendingHeadersByHash);
     }
 
@@ -89,20 +99,29 @@ public class DownloadingHeadersSyncState extends BaseSelectedPeerSyncState {
         boolean pipelined = !plannedChunks.isEmpty();
         ChunkDescriptor currentChunk;
         int chunkIndex = -1;
+        Peer respondingPeer = peer != null ? peer : selectedPeer;
 
         if (pipelined) {
             if (chunk.isEmpty()) {
-                syncEventsHandler.onErrorSyncing(selectedPeer, EventType.INVALID_MESSAGE,
-                        "Unexpected empty header chunk received on {}", this.getClass());
+                if (respondingPeer.equals(selectedPeer)) {
+                    syncEventsHandler.onErrorSyncing(selectedPeer, EventType.INVALID_MESSAGE,
+                            "Unexpected empty header chunk received on {}", this.getClass());
+                } else {
+                    excludeAndRequeuePeer(respondingPeer);
+                }
                 return;
             }
             Keccak256 tipHash = chunk.get(0).getHash();
             Integer idx = inFlightChunkIndexByHash.remove(tipHash);
             if (idx == null) {
-                syncEventsHandler.onErrorSyncing(selectedPeer, EventType.INVALID_MESSAGE,
+                syncEventsHandler.onErrorSyncing(respondingPeer, EventType.INVALID_MESSAGE,
                         "Unexpected chunk header hash received on {}: hash: {}",
                         this.getClass(), HashUtil.toPrintableHash(tipHash.getBytes()));
                 return;
+            }
+            Peer assignedPeer = inFlightPeerByHash.remove(tipHash);
+            if (assignedPeer != null) {
+                decrementInFlight(assignedPeer);
             }
             chunkIndex = idx;
             currentChunk = plannedChunks.get(chunkIndex);
@@ -117,6 +136,10 @@ public class DownloadingHeadersSyncState extends BaseSelectedPeerSyncState {
 
         boolean unexpectedChunkSize = chunk.size() != currentChunk.getCount();
         if (unexpectedChunkSize) {
+            if (pipelined && !respondingPeer.equals(selectedPeer)) {
+                excludeAndRequeueChunk(respondingPeer, chunkIndex);
+                return;
+            }
             syncEventsHandler.onErrorSyncing(selectedPeer, EventType.INVALID_MESSAGE,
                     "Unexpected chunk size received on {}: hash: {}",
                     this.getClass(), HashUtil.toPrintableHash(currentChunk.getHash()));
@@ -125,6 +148,10 @@ public class DownloadingHeadersSyncState extends BaseSelectedPeerSyncState {
 
         boolean unexpectedHeader = !ByteUtil.fastEquals(chunk.get(0).getHash().getBytes(), currentChunk.getHash());
         if (unexpectedHeader) {
+            if (pipelined && !respondingPeer.equals(selectedPeer)) {
+                excludeAndRequeueChunk(respondingPeer, chunkIndex);
+                return;
+            }
             syncEventsHandler.onErrorSyncing(selectedPeer, EventType.INVALID_MESSAGE,
                     "Unexpected chunk header hash received on {}: hash: {}",
                     this.getClass(), HashUtil.toPrintableHash(currentChunk.getHash()));
@@ -144,6 +171,10 @@ public class DownloadingHeadersSyncState extends BaseSelectedPeerSyncState {
             BlockHeader header = chunk.get(chunk.size() - k - 1);
 
             if (!blockHeaderIsValid(header, parentHeader)) {
+                if (pipelined && !respondingPeer.equals(selectedPeer)) {
+                    excludeAndRequeueChunk(respondingPeer, chunkIndex);
+                    return;
+                }
                 syncEventsHandler.onErrorSyncing(selectedPeer, EventType.INVALID_HEADER,
                         "Invalid header received on {}, no: {}, hash: {}",
                         this.getClass(), header.getNumber(), header.getPrintableHash());
@@ -181,9 +212,11 @@ public class DownloadingHeadersSyncState extends BaseSelectedPeerSyncState {
 
     @Override
     public void onEnter() {
+        int idx = 0;
         while (chunksDownloadHelper.hasNextChunk()) {
             plannedChunks.add(chunksDownloadHelper.getNextChunk());
             completedChunks.add(null);
+            pendingChunkIndices.add(idx++);
         }
         tryFillHeaderPipeline();
     }
@@ -194,13 +227,84 @@ public class DownloadingHeadersSyncState extends BaseSelectedPeerSyncState {
     }
 
     private void tryFillHeaderPipeline() {
-        while (nextChunkToRequest < plannedChunks.size()
-                && inFlightChunkIndexByHash.size() < MAX_IN_FLIGHT_HEADER_CHUNKS) {
-            int idx = nextChunkToRequest++;
+        int attempts = pendingChunkIndices.size();
+        while (attempts-- > 0
+                && !pendingChunkIndices.isEmpty()
+                && inFlightChunkIndexByHash.size() < MAX_TOTAL_IN_FLIGHT_HEADER_CHUNKS) {
+            int idx = pendingChunkIndices.poll();
             ChunkDescriptor chunk = plannedChunks.get(idx);
-            inFlightChunkIndexByHash.put(new Keccak256(chunk.getHash()), idx);
-            syncEventsHandler.sendBlockHeadersRequest(selectedPeer, chunk);
+            Peer targetPeer = pickPeerForChunk(idx, chunk.getHash());
+            if (targetPeer == null) {
+                pendingChunkIndices.addLast(idx);
+                break;
+            }
+            Keccak256 key = new Keccak256(chunk.getHash());
+            inFlightChunkIndexByHash.put(key, idx);
+            inFlightPeerByHash.put(key, targetPeer);
+            inFlightCountByPeer.merge(targetPeer, 1, Integer::sum);
+            syncEventsHandler.sendBlockHeadersRequest(targetPeer, chunk);
         }
+    }
+
+    private Peer pickPeerForChunk(int chunkIndex, byte[] chunkHash) {
+        List<Peer> eligible = new ArrayList<>();
+        if (skeletons != null) {
+            for (Map.Entry<Peer, List<BlockIdentifier>> entry : skeletons.entrySet()) {
+                Peer candidate = entry.getKey();
+                List<BlockIdentifier> skel = entry.getValue();
+                if (candidate == null || skel == null || excludedPeers.contains(candidate)) {
+                    continue;
+                }
+                if (skel.size() > chunkIndex + 1
+                        && ByteUtil.fastEquals(skel.get(chunkIndex + 1).getHash(), chunkHash)
+                        && inFlightCountByPeer.getOrDefault(candidate, 0) < MAX_IN_FLIGHT_HEADER_CHUNKS_PER_PEER) {
+                    eligible.add(candidate);
+                }
+            }
+        }
+        if (eligible.isEmpty()) {
+            if (inFlightCountByPeer.getOrDefault(selectedPeer, 0) < MAX_IN_FLIGHT_HEADER_CHUNKS_PER_PEER) {
+                return selectedPeer;
+            }
+            return null;
+        }
+        Peer chosen = eligible.get(peerRoundRobinCursor % eligible.size());
+        peerRoundRobinCursor++;
+        return chosen;
+    }
+
+    private void decrementInFlight(Peer peer) {
+        int remaining = inFlightCountByPeer.getOrDefault(peer, 0) - 1;
+        if (remaining <= 0) {
+            inFlightCountByPeer.remove(peer);
+        } else {
+            inFlightCountByPeer.put(peer, remaining);
+        }
+    }
+
+    private void excludeAndRequeueChunk(Peer badPeer, int chunkIndex) {
+        excludedPeers.add(badPeer);
+        pendingChunkIndices.addFirst(chunkIndex);
+        excludeAndRequeuePeer(badPeer);
+    }
+
+    private void excludeAndRequeuePeer(Peer badPeer) {
+        excludedPeers.add(badPeer);
+        List<Keccak256> toRequeue = new ArrayList<>();
+        for (Map.Entry<Keccak256, Peer> e : inFlightPeerByHash.entrySet()) {
+            if (badPeer.equals(e.getValue())) {
+                toRequeue.add(e.getKey());
+            }
+        }
+        for (Keccak256 key : toRequeue) {
+            inFlightPeerByHash.remove(key);
+            Integer idx = inFlightChunkIndexByHash.remove(key);
+            if (idx != null) {
+                pendingChunkIndices.addFirst(idx);
+            }
+        }
+        inFlightCountByPeer.remove(badPeer);
+        tryFillHeaderPipeline();
     }
 
     private void trySendRequest() {

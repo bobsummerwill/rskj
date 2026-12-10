@@ -52,10 +52,14 @@ public class PeersInformation implements SnapshotPeersInformation {
 
     private static final int TIME_LIMIT_FAILURE_RECORD = 600;
     private static final int MAX_SIZE_FAILURE_RECORDS = 10;
+    // Stay safely below remote rskj peers' Stats perMinuteThreshold (1000 msg/min)
+    private static final int MAX_OUTBOUND_REQUESTS_PER_MINUTE = 850;
+    private static final long OUTBOUND_RATE_WINDOW_NANOS = java.time.Duration.ofMinutes(1).toNanos();
     private final ChannelManager channelManager;
     private final SyncConfiguration syncConfiguration;
     private final Blockchain blockchain;
     private final Map<NodeID, Instant> failedPeers;
+    private final Map<NodeID, java.util.Deque<Long>> outboundRequestTimestamps = new HashMap<>();
     private final PeerScoringManager peerScoringManager;
     private final Comparator<Map.Entry<Peer, SyncPeerStatus>> peerComparator;
     private final double topBest;
@@ -95,6 +99,30 @@ public class PeersInformation implements SnapshotPeersInformation {
     public void processSyncingError(Peer peer, EventType eventType, String message, Object... arguments) {
         failedPeers.put(peer.getPeerNodeID(), Instant.now());
         reportEventToPeerScoring(peer, eventType, message, arguments);
+    }
+
+    public boolean canSendRequest(Peer peer) {
+        if (peer == null || peer.getPeerNodeID() == null) {
+            return true;
+        }
+        java.util.Deque<Long> timestamps = outboundRequestTimestamps.get(peer.getPeerNodeID());
+        if (timestamps == null) {
+            return true;
+        }
+        long cutoff = System.nanoTime() - OUTBOUND_RATE_WINDOW_NANOS;
+        while (!timestamps.isEmpty() && timestamps.peekFirst() < cutoff) {
+            timestamps.pollFirst();
+        }
+        return timestamps.size() < MAX_OUTBOUND_REQUESTS_PER_MINUTE;
+    }
+
+    public void recordOutboundRequest(Peer peer) {
+        if (peer == null || peer.getPeerNodeID() == null) {
+            return;
+        }
+        outboundRequestTimestamps
+                .computeIfAbsent(peer.getPeerNodeID(), k -> new java.util.ArrayDeque<>())
+                .addLast(System.nanoTime());
     }
 
     public int count() {

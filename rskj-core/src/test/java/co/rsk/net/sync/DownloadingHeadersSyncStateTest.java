@@ -244,4 +244,38 @@ class DownloadingHeadersSyncStateTest {
                 eq(skeletons),
                 eq(selectedPeer));
     }
+
+    @Test
+    void distributesHeaderChunksAcrossMatchingSkeletonPeers() {
+        SyncConfiguration syncConfiguration = SyncConfiguration.DEFAULT;
+        SyncEventsHandler syncEventsHandler = mock(SyncEventsHandler.class);
+        Peer selectedPeer = mock(Peer.class);
+        Peer peer2 = mock(Peer.class);
+
+        byte[] h0 = TestUtils.generateBytes(DownloadingHeadersSyncStateTest.class, "mp_h0", 32);
+        byte[] h1 = TestUtils.generateBytes(DownloadingHeadersSyncStateTest.class, "mp_h1", 32);
+        byte[] h2 = TestUtils.generateBytes(DownloadingHeadersSyncStateTest.class, "mp_h2", 32);
+
+        List<BlockIdentifier> skeleton = Arrays.asList(
+                new BlockIdentifier(h0, 0L),
+                new BlockIdentifier(h1, 1L),
+                new BlockIdentifier(h2, 2L)
+        );
+        Map<Peer, List<BlockIdentifier>> skeletons = new LinkedHashMap<>();
+        skeletons.put(selectedPeer, skeleton);
+        skeletons.put(peer2, skeleton);
+
+        DownloadingHeadersSyncState syncState = new DownloadingHeadersSyncState(
+                syncConfiguration,
+                syncEventsHandler,
+                mock(ConsensusValidationMainchainView.class),
+                mock(DependentBlockHeaderRule.class),
+                mock(BlockHeaderValidationRule.class),
+                selectedPeer, skeletons,
+                0);
+
+        syncState.onEnter();
+        verify(syncEventsHandler, times(1)).sendBlockHeadersRequest(eq(selectedPeer), any(ChunkDescriptor.class));
+        verify(syncEventsHandler, times(1)).sendBlockHeadersRequest(eq(peer2), any(ChunkDescriptor.class));
+    }
 }
