@@ -32,11 +32,16 @@ import java.util.List;
 import java.util.Map;
 
 public class SimpleSyncEventsHandler implements SyncEventsHandler {
+    private long lastRequestId;
     private boolean startSyncingWasCalled_;
     private boolean stopSyncingWasCalled_;
 
     @Override
-    public void sendBlockHeadersRequest(Peer peer, ChunkDescriptor chunk) {
+    public boolean tryAcquireForwardRequest(Peer peer) { return true; }
+
+    @Override
+    public long sendBlockHeadersRequest(Peer peer, ChunkDescriptor chunk) {
+        return nextMessageId();
     }
 
     @Override
@@ -49,7 +54,7 @@ public class SimpleSyncEventsHandler implements SyncEventsHandler {
     }
 
     @Override
-    public long sendBodyRequest(Peer peer, BlockHeader header) { return 0L; }
+    public long sendBodyRequest(Peer peer, BlockHeader header) { return nextMessageId(); }
 
     @Override
     public void startDownloadingBodies(List<Deque<BlockHeader>> pendingHeaders, Map<Peer, List<BlockIdentifier>> skeletons, Peer peer) {
@@ -89,6 +94,9 @@ public class SimpleSyncEventsHandler implements SyncEventsHandler {
     }
 
     @Override
+    public void onPeerError(Peer peer, EventType eventType, String message, Object... arguments) { }
+
+    @Override
     public void onErrorSyncing(Peer peer, EventType eventType, String message, Object... arguments) {
         stopSyncing();
     }
@@ -110,7 +118,7 @@ public class SimpleSyncEventsHandler implements SyncEventsHandler {
     public void startSnapSync(Peer peer) { }
 
     @Override
-    public long nextMessageId() { return 0; }
+    public long nextMessageId() { return ++lastRequestId; }
 
     @Override
     public void registerPendingMessage(@Nonnull MessageWithId message) { }

@@ -31,11 +31,13 @@ import java.util.List;
 import java.util.Map;
 
 public interface SyncEventsHandler {
+    boolean tryAcquireForwardRequest(Peer peer);
+
     void sendSkeletonRequest(Peer peer, long height);
 
     void sendBlockHashRequest(Peer peer, long height);
 
-    void sendBlockHeadersRequest(Peer peer, ChunkDescriptor chunk);
+    long sendBlockHeadersRequest(Peer peer, ChunkDescriptor chunk);
 
     long sendBodyRequest(Peer peer, BlockHeader header);
 
@@ -52,6 +54,8 @@ public interface SyncEventsHandler {
     void stopSyncing();
 
     void onLongSyncUpdate(boolean isSyncing, @Nullable Long peerBestBlockNumber);
+
+    void onPeerError(Peer peer, EventType eventType, String message, Object... arguments);
 
     void onErrorSyncing(Peer peer, EventType eventType, String message, Object... arguments);
 

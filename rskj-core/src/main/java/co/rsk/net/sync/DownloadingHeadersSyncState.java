@@ -17,51 +17,46 @@
  */
 package co.rsk.net.sync;
 
-import java.util.ArrayDeque;
-import java.util.ArrayList;
-import java.util.Deque;
-import java.util.List;
-import java.util.Map;
-import java.util.Optional;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-
-import org.ethereum.core.BlockHeader;
-import org.ethereum.core.BlockIdentifier;
-
-import org.ethereum.crypto.HashUtil;
-
-import org.ethereum.util.ByteUtil;
-import org.ethereum.validator.DependentBlockHeaderRule;
-
-import com.google.common.annotations.VisibleForTesting;
-
 import co.rsk.core.bc.ConsensusValidationMainchainView;
 import co.rsk.crypto.Keccak256;
 import co.rsk.net.Peer;
 import co.rsk.scoring.EventType;
 import co.rsk.validators.BlockHeaderValidationRule;
+import org.ethereum.core.BlockHeader;
+import org.ethereum.core.BlockIdentifier;
+import org.ethereum.util.ByteUtil;
+import org.ethereum.validator.DependentBlockHeaderRule;
+
+import javax.annotation.Nullable;
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class DownloadingHeadersSyncState extends BaseSelectedPeerSyncState {
 
+    // Share the pipeline across peers while bounding the number of full header chunks in transit.
     private static final int MAX_IN_FLIGHT_HEADER_CHUNKS_PER_PEER = 8;
     private static final int MAX_TOTAL_IN_FLIGHT_HEADER_CHUNKS = 20;
 
     private final Map<Peer, List<BlockIdentifier>> skeletons;
-    private final List<Deque<BlockHeader>> pendingHeaders;
-    private final ChunksDownloadHelper chunksDownloadHelper;
+    private final List<Peer> peers;
+    private final long connectionPoint;
     private final DependentBlockHeaderRule blockParentValidationRule;
     private final BlockHeaderValidationRule blockHeaderValidationRule;
-    private Map<Keccak256, BlockHeader> pendingHeadersByHash;
-    private final List<ChunkDescriptor> plannedChunks;
-    private final Map<Keccak256, Integer> inFlightChunkIndexByHash;
-    private final Map<Keccak256, Peer> inFlightPeerByHash;
-    private final Map<Peer, Integer> inFlightCountByPeer;
-    private final Set<Peer> excludedPeers;
-    private final List<Deque<BlockHeader>> completedChunks;
-    private final Deque<Integer> pendingChunkIndices;
-    private int completedChunkCount;
-    private int peerRoundRobinCursor;
+    private final Map<Keccak256, BlockHeader> pendingHeadersByHash = new ConcurrentHashMap<>();
+    private final List<ChunkDescriptor> chunks = new ArrayList<>();
+    private final List<Deque<BlockHeader>> completedChunks = new ArrayList<>();
+    private final Set<Integer> pendingChunks = new TreeSet<>();
+    private final Map<Long, HeaderRequest> inFlight = new LinkedHashMap<>();
+    private int nextPeer;
 
     public DownloadingHeadersSyncState(
             SyncConfiguration syncConfiguration,
@@ -75,255 +70,152 @@ public class DownloadingHeadersSyncState extends BaseSelectedPeerSyncState {
         super(syncEventsHandler, syncConfiguration, peer);
         this.blockParentValidationRule = blockParentValidationRule;
         this.blockHeaderValidationRule = blockHeaderValidationRule;
-        this.pendingHeaders = new ArrayList<>();
-        this.skeletons = skeletons;
-        this.chunksDownloadHelper = new ChunksDownloadHelper(
-                syncConfiguration,
-                skeletons.get(selectedPeer),
-                connectionPoint);
-        this.pendingHeadersByHash = new ConcurrentHashMap<>();
-        this.plannedChunks = new ArrayList<>();
-        this.inFlightChunkIndexByHash = new java.util.HashMap<>();
-        this.inFlightPeerByHash = new java.util.HashMap<>();
-        this.inFlightCountByPeer = new java.util.HashMap<>();
-        this.excludedPeers = new java.util.HashSet<>();
-        this.completedChunks = new ArrayList<>();
-        this.pendingChunkIndices = new ArrayDeque<>();
-        this.completedChunkCount = 0;
-        this.peerRoundRobinCursor = 0;
+        this.skeletons = new LinkedHashMap<>(skeletons);
+        this.peers = new ArrayList<>(skeletons.keySet());
+        this.connectionPoint = connectionPoint;
         mainchainView.setPendingHeaders(pendingHeadersByHash);
     }
 
     @Override
-    public void newBlockHeaders(Peer peer, List<BlockHeader> chunk) {
-        boolean pipelined = !plannedChunks.isEmpty();
-        ChunkDescriptor currentChunk;
-        int chunkIndex = -1;
-        Peer respondingPeer = peer != null ? peer : selectedPeer;
-
-        if (pipelined) {
-            if (chunk.isEmpty()) {
-                if (respondingPeer.equals(selectedPeer)) {
-                    syncEventsHandler.onErrorSyncing(selectedPeer, EventType.INVALID_MESSAGE,
-                            "Unexpected empty header chunk received on {}", this.getClass());
-                } else {
-                    excludeAndRequeuePeer(respondingPeer);
-                }
-                return;
-            }
-            Keccak256 tipHash = chunk.get(0).getHash();
-            Integer idx = inFlightChunkIndexByHash.remove(tipHash);
-            if (idx == null) {
-                syncEventsHandler.onErrorSyncing(respondingPeer, EventType.INVALID_MESSAGE,
-                        "Unexpected chunk header hash received on {}: hash: {}",
-                        this.getClass(), HashUtil.toPrintableHash(tipHash.getBytes()));
-                return;
-            }
-            Peer assignedPeer = inFlightPeerByHash.remove(tipHash);
-            if (assignedPeer != null) {
-                decrementInFlight(assignedPeer);
-            }
-            chunkIndex = idx;
-            currentChunk = plannedChunks.get(chunkIndex);
-        } else {
-            Optional<ChunkDescriptor> currentChunkOpt = chunksDownloadHelper.getCurrentChunk();
-            if (!currentChunkOpt.isPresent()) {
-                syncEventsHandler.onSyncIssue(selectedPeer, "Current chunk not present on {}", this.getClass());
-                return;
-            }
-            currentChunk = currentChunkOpt.get();
+    public void onEnter() {
+        ChunksDownloadHelper plan = new ChunksDownloadHelper(syncConfiguration, skeletons.get(selectedPeer), connectionPoint);
+        while (plan.hasNextChunk()) {
+            pendingChunks.add(chunks.size());
+            chunks.add(plan.getNextChunk());
+            completedChunks.add(null);
         }
-
-        boolean unexpectedChunkSize = chunk.size() != currentChunk.getCount();
-        if (unexpectedChunkSize) {
-            if (pipelined && !respondingPeer.equals(selectedPeer)) {
-                excludeAndRequeueChunk(respondingPeer, chunkIndex);
-                return;
-            }
-            syncEventsHandler.onErrorSyncing(selectedPeer, EventType.INVALID_MESSAGE,
-                    "Unexpected chunk size received on {}: hash: {}",
-                    this.getClass(), HashUtil.toPrintableHash(currentChunk.getHash()));
+        if (pendingChunks.isEmpty()) {
+            syncEventsHandler.onSyncIssue(selectedPeer, "No header chunks after connection point {}", connectionPoint);
             return;
         }
-
-        boolean unexpectedHeader = !ByteUtil.fastEquals(chunk.get(0).getHash().getBytes(), currentChunk.getHash());
-        if (unexpectedHeader) {
-            if (pipelined && !respondingPeer.equals(selectedPeer)) {
-                excludeAndRequeueChunk(respondingPeer, chunkIndex);
-                return;
-            }
-            syncEventsHandler.onErrorSyncing(selectedPeer, EventType.INVALID_MESSAGE,
-                    "Unexpected chunk header hash received on {}: hash: {}",
-                    this.getClass(), HashUtil.toPrintableHash(currentChunk.getHash()));
-
-            return;
-        }
-
-        Deque<BlockHeader> headers = new ArrayDeque<>();
-        // the headers come ordered by block number desc
-        // we start adding the first parent header
-        BlockHeader headerToAdd = chunk.get(chunk.size() - 1);
-        headers.add(headerToAdd);
-        pendingHeadersByHash.put(headerToAdd.getHash(), headerToAdd);
-
-        for (int k = 1; k < chunk.size(); ++k) {
-            BlockHeader parentHeader = chunk.get(chunk.size() - k);
-            BlockHeader header = chunk.get(chunk.size() - k - 1);
-
-            if (!blockHeaderIsValid(header, parentHeader)) {
-                if (pipelined && !respondingPeer.equals(selectedPeer)) {
-                    excludeAndRequeueChunk(respondingPeer, chunkIndex);
-                    return;
-                }
-                syncEventsHandler.onErrorSyncing(selectedPeer, EventType.INVALID_HEADER,
-                        "Invalid header received on {}, no: {}, hash: {}",
-                        this.getClass(), header.getNumber(), header.getPrintableHash());
-                return;
-            }
-
-            headers.add(header);
-            pendingHeadersByHash.put(header.getHash(), header);
-        }
-
-        if (pipelined) {
-            completedChunks.set(chunkIndex, headers);
-            completedChunkCount++;
-            if (completedChunkCount == plannedChunks.size()) {
-                pendingHeaders.addAll(completedChunks);
-                syncEventsHandler.startDownloadingBodies(pendingHeaders, skeletons, selectedPeer);
-                return;
-            }
-            resetTimeElapsed();
-            tryFillHeaderPipeline();
-            return;
-        }
-
-        pendingHeaders.add(headers);
-
-        if (!chunksDownloadHelper.hasNextChunk()) {
-            // Finished verifying headers
-            syncEventsHandler.startDownloadingBodies(pendingHeaders, skeletons, selectedPeer);
-            return;
-        }
-
-        resetTimeElapsed();
-        trySendRequest();
+        fillPipeline();
     }
 
     @Override
-    public void onEnter() {
-        int idx = 0;
-        while (chunksDownloadHelper.hasNextChunk()) {
-            plannedChunks.add(chunksDownloadHelper.getNextChunk());
-            completedChunks.add(null);
-            pendingChunkIndices.add(idx++);
+    public void newBlockHeaders(Peer peer, long requestId, List<BlockHeader> headers) {
+        HeaderRequest request = inFlight.get(requestId);
+        if (request == null || !request.peer.equals(peer)) {
+            // A late reply to a reassigned request cannot complete its replacement.
+            return;
         }
-        tryFillHeaderPipeline();
-    }
 
-    @VisibleForTesting
-    public List<BlockIdentifier> getSkeleton() {
-        return chunksDownloadHelper.getSkeleton();
-    }
+        int index = request.chunkIndex;
+        ChunkDescriptor chunk = chunks.get(index);
+        BlockIdentifier previous = skeletons.get(selectedPeer).get(index);
+        BlockIdentifier tip = skeletons.get(selectedPeer).get(index + 1);
+        if (headers.size() != chunk.getCount()
+                || headers.get(0).getNumber() != tip.getNumber()
+                || !ByteUtil.fastEquals(headers.get(0).getHash().getBytes(), chunk.getHash())) {
+            rejectResponse(peer, EventType.INVALID_MESSAGE);
+            return;
+        }
 
-    private void tryFillHeaderPipeline() {
-        int attempts = pendingChunkIndices.size();
-        while (attempts-- > 0
-                && !pendingChunkIndices.isEmpty()
-                && inFlightChunkIndexByHash.size() < MAX_TOTAL_IN_FLIGHT_HEADER_CHUNKS) {
-            int idx = pendingChunkIndices.poll();
-            ChunkDescriptor chunk = plannedChunks.get(idx);
-            Peer targetPeer = pickPeerForChunk(idx, chunk.getHash());
-            if (targetPeer == null) {
-                pendingChunkIndices.addLast(idx);
-                break;
+        BlockHeader first = headers.get(headers.size() - 1);
+        if (!blockHeaderValidationRule.isValid(first) || (previous.getNumber() >= connectionPoint
+                && !ByteUtil.fastEquals(first.getParentHash().getBytes(), previous.getHash()))) {
+            rejectResponse(peer, EventType.INVALID_HEADER);
+            return;
+        }
+        Deque<BlockHeader> ascending = new ArrayDeque<>();
+        ascending.add(first);
+        for (int i = headers.size() - 2; i >= 0; i--) {
+            BlockHeader header = headers.get(i);
+            if (!blockHeaderIsValid(header, ascending.getLast())) {
+                rejectResponse(peer, EventType.INVALID_HEADER);
+                return;
             }
-            Keccak256 key = new Keccak256(chunk.getHash());
-            inFlightChunkIndexByHash.put(key, idx);
-            inFlightPeerByHash.put(key, targetPeer);
-            inFlightCountByPeer.merge(targetPeer, 1, Integer::sum);
-            syncEventsHandler.sendBlockHeadersRequest(targetPeer, chunk);
+            ascending.addLast(header);
         }
+
+        inFlight.remove(requestId);
+        completedChunks.set(index, ascending);
+        ascending.forEach(header -> pendingHeadersByHash.put(header.getHash(), header));
+        if (pendingChunks.isEmpty() && inFlight.isEmpty()) {
+            syncEventsHandler.startDownloadingBodies(completedChunks, skeletons, selectedPeer);
+            return;
+        }
+        fillPipeline();
     }
 
-    private Peer pickPeerForChunk(int chunkIndex, byte[] chunkHash) {
-        List<Peer> eligible = new ArrayList<>();
-        if (skeletons != null) {
-            for (Map.Entry<Peer, List<BlockIdentifier>> entry : skeletons.entrySet()) {
-                Peer candidate = entry.getKey();
-                List<BlockIdentifier> skel = entry.getValue();
-                if (candidate == null || skel == null || excludedPeers.contains(candidate)) {
-                    continue;
-                }
-                if (skel.size() > chunkIndex + 1
-                        && ByteUtil.fastEquals(skel.get(chunkIndex + 1).getHash(), chunkHash)
-                        && inFlightCountByPeer.getOrDefault(candidate, 0) < MAX_IN_FLIGHT_HEADER_CHUNKS_PER_PEER) {
-                    eligible.add(candidate);
-                }
+    private void rejectResponse(Peer peer, EventType event) {
+        if (selectedPeer.equals(peer)) {
+            pendingHeadersByHash.clear();
+            syncEventsHandler.onErrorSyncing(peer, event, "Invalid header chunk from selected peer on {}", getClass());
+            return;
+        }
+        excludePeer(peer, event);
+        fillPipeline();
+    }
+
+    @Override
+    public void tick(Duration duration) {
+        timeElapsed = timeElapsed.plus(duration);
+        Duration deadline = timeElapsed.minus(syncConfiguration.getTimeoutWaitingRequest());
+        List<Peer> expired = inFlight.values().stream()
+                .filter(request -> request.sentAt.compareTo(deadline) <= 0)
+                .map(HeaderRequest::peer).distinct().toList();
+        if (expired.contains(selectedPeer)) {
+            pendingHeadersByHash.clear();
+            onMessageTimeOut();
+            return;
+        }
+        expired.forEach(peer -> excludePeer(peer, EventType.TIMEOUT_MESSAGE));
+        fillPipeline();
+    }
+
+    private void excludePeer(Peer peer, EventType event) {
+        syncEventsHandler.onPeerError(peer, event, "Reassigning header requests on {}", getClass());
+        skeletons.remove(peer);
+        peers.remove(peer);
+        inFlight.values().removeIf(request -> {
+            if (request.peer.equals(peer)) {
+                pendingChunks.add(request.chunkIndex);
+                return true;
             }
-        }
-        if (eligible.isEmpty()) {
-            if (inFlightCountByPeer.getOrDefault(selectedPeer, 0) < MAX_IN_FLIGHT_HEADER_CHUNKS_PER_PEER) {
-                return selectedPeer;
-            }
-            return null;
-        }
-        Peer chosen = eligible.get(peerRoundRobinCursor % eligible.size());
-        peerRoundRobinCursor++;
-        return chosen;
-    }
-
-    private void decrementInFlight(Peer peer) {
-        int remaining = inFlightCountByPeer.getOrDefault(peer, 0) - 1;
-        if (remaining <= 0) {
-            inFlightCountByPeer.remove(peer);
-        } else {
-            inFlightCountByPeer.put(peer, remaining);
-        }
-    }
-
-    private void excludeAndRequeueChunk(Peer badPeer, int chunkIndex) {
-        excludedPeers.add(badPeer);
-        pendingChunkIndices.addFirst(chunkIndex);
-        excludeAndRequeuePeer(badPeer);
-    }
-
-    private void excludeAndRequeuePeer(Peer badPeer) {
-        excludedPeers.add(badPeer);
-        List<Keccak256> toRequeue = new ArrayList<>();
-        for (Map.Entry<Keccak256, Peer> e : inFlightPeerByHash.entrySet()) {
-            if (badPeer.equals(e.getValue())) {
-                toRequeue.add(e.getKey());
-            }
-        }
-        for (Keccak256 key : toRequeue) {
-            inFlightPeerByHash.remove(key);
-            Integer idx = inFlightChunkIndexByHash.remove(key);
-            if (idx != null) {
-                pendingChunkIndices.addFirst(idx);
-            }
-        }
-        inFlightCountByPeer.remove(badPeer);
-        tryFillHeaderPipeline();
-    }
-
-    private void trySendRequest() {
-        syncEventsHandler.sendBlockHeadersRequest(selectedPeer, chunksDownloadHelper.getNextChunk());
-    }
-
-    private boolean blockHeaderIsValid(BlockHeader header, BlockHeader parentHeader) {
-        if (!parentHeader.getHash().equals(header.getParentHash())) {
             return false;
-        }
-
-        if (header.getNumber() != parentHeader.getNumber() + 1) {
-            return false;
-        }
-
-        if (!blockHeaderValidationRule.isValid(header)) {
-            return false;
-        }
-
-        return blockParentValidationRule.validate(header, parentHeader);
+        });
     }
+
+    private void fillPipeline() {
+        Iterator<Integer> pending = pendingChunks.iterator();
+        while (pending.hasNext() && inFlight.size() < MAX_TOTAL_IN_FLIGHT_HEADER_CHUNKS) {
+            int index = pending.next();
+            Peer peer = reservePeer(index);
+            if (peer != null) {
+                long requestId = syncEventsHandler.sendBlockHeadersRequest(peer, chunks.get(index));
+                inFlight.put(requestId, new HeaderRequest(peer, index, timeElapsed));
+                pending.remove();
+            }
+        }
+    }
+
+    @Nullable
+    private Peer reservePeer(int index) {
+        BlockIdentifier tip = skeletons.get(selectedPeer).get(index + 1);
+        for (int i = 0; i < peers.size(); i++) {
+            int position = (nextPeer + i) % peers.size();
+            Peer peer = peers.get(position);
+            List<BlockIdentifier> skeleton = skeletons.get(peer);
+            if (skeleton.size() <= index + 1) {
+                continue;
+            }
+            BlockIdentifier candidate = skeleton.get(index + 1);
+            if (candidate.getNumber() == tip.getNumber() && ByteUtil.fastEquals(candidate.getHash(), tip.getHash())
+                    && inFlight.values().stream().filter(request -> request.peer.equals(peer)).count() < MAX_IN_FLIGHT_HEADER_CHUNKS_PER_PEER
+                    && syncEventsHandler.tryAcquireForwardRequest(peer)) {
+                nextPeer = (position + 1) % peers.size();
+                return peer;
+            }
+        }
+        return null;
+    }
+
+    private boolean blockHeaderIsValid(BlockHeader header, BlockHeader parent) {
+        return parent.getHash().equals(header.getParentHash())
+                && header.getNumber() == parent.getNumber() + 1
+                && blockHeaderValidationRule.isValid(header)
+                && blockParentValidationRule.validate(header, parent);
+    }
+
+    private record HeaderRequest(Peer peer, int chunkIndex, Duration sentAt) { }
 }

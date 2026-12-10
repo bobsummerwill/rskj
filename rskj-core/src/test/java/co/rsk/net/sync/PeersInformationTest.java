@@ -44,7 +44,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 class PeersInformationTest {
@@ -183,6 +185,59 @@ class PeersInformationTest {
         Assertions.assertEquals(new NodeID("0x0FF".getBytes()), optionalSnapPeer.get().getPeerNodeID());
     }
 
+    @Test
+    void requestBudgetSurvivesReconnectAndExpiresIndividualRequestsAtSixtySeconds() {
+        AtomicLong nanos = new AtomicLong();
+        PeersInformation peers = new PeersInformation(channelManager, syncConfiguration, blockchain, peerScoringManager, random, nanos::get);
+        Peer original = peerWithId(1);
+        Peer reconnected = peerWithId(1);
+        Peer other = peerWithId(2);
+
+        Assertions.assertTrue(peers.tryAcquireRequest(original));
+        nanos.set(Duration.ofSeconds(10).toNanos());
+        for (int i = 0; i < 849; i++) {
+            Assertions.assertTrue(peers.tryAcquireRequest(reconnected));
+        }
+        Assertions.assertFalse(peers.tryAcquireRequest(original));
+        Assertions.assertTrue(peers.tryAcquireRequest(other));
+        nanos.set(Duration.ofSeconds(60).toNanos());
+        peers.cleanExpired();
+        Assertions.assertTrue(peers.tryAcquireRequest(reconnected));
+        Assertions.assertFalse(peers.tryAcquireRequest(reconnected));
+        nanos.set(Duration.ofSeconds(70).toNanos());
+        Assertions.assertTrue(peers.tryAcquireRequest(reconnected));
+    }
+
+    @Test
+    void concurrentReservationsShareASinglePeerLimit() {
+        PeersInformation peers = new PeersInformation(channelManager, syncConfiguration, blockchain, peerScoringManager, random, () -> 0L);
+        Peer peer = peerWithId(1);
+        long granted = IntStream.range(0, 1000).parallel().filter(i -> peers.tryAcquireRequest(peer)).count();
+        Assertions.assertEquals(850, granted);
+    }
+
+    @Test
+    void concurrentRegistrationAndExpiryKeepAllFreshPeerStatuses() {
+        Mockito.when(syncConfiguration.getExpirationTimePeerStatus()).thenReturn(Duration.ofHours(1));
+        PeersInformation peers = new PeersInformation(channelManager, syncConfiguration, blockchain, peerScoringManager);
+        List<Peer> fresh = IntStream.range(0, 32).mapToObj(this::peerWithId).toList();
+        Status status = new Status(10, new byte[32]);
+
+        fresh.parallelStream().forEach(peer -> {
+            peers.registerPeer(peer, status);
+            peers.cleanExpired();
+        });
+
+        Assertions.assertEquals(32, peers.knownNodeIds().size());
+        fresh.forEach(peer -> Assertions.assertSame(status, peers.getPeer(peer).getStatus()));
+    }
+
+    private Peer peerWithId(int id) {
+        Peer peer = Mockito.mock(Peer.class);
+        Mockito.when(peer.getPeerNodeID()).thenReturn(new NodeID(new byte[]{(byte) id}));
+        return peer;
+    }
+
     private PeersInformation setupTopBestScenario(double topBest) {
         Mockito.when(syncConfiguration.getExpirationTimePeerStatus())
                 .thenReturn(Duration.of(1, ChronoUnit.HOURS));
@@ -250,9 +305,9 @@ class PeersInformationTest {
 
         Mockito.when(peerScoringManager.hasGoodReputation(Mockito.eq(peer.getPeerNodeID()))).thenReturn(hasGoodReputation);
 
-        SyncPeerStatus syncSnapPeerStatus = peersInformation.registerPeer(peer);
-        syncSnapPeerStatus.setStatus(new Status(bestBlockNumber, "".getBytes(), null, new BlockDifficulty(BigInteger.valueOf(blockDifficulty))));
-        Mockito.when(blockChainStatus.hasLowerTotalDifficultyThan(Mockito.eq(syncSnapPeerStatus.getStatus()))).thenReturn(hasLowerTotalDifficultyThan);
+        Status status = new Status(bestBlockNumber, "".getBytes(), null, new BlockDifficulty(BigInteger.valueOf(blockDifficulty)));
+        peersInformation.registerPeer(peer, status);
+        Mockito.when(blockChainStatus.hasLowerTotalDifficultyThan(Mockito.eq(status))).thenReturn(hasLowerTotalDifficultyThan);
 
         return peer;
     }

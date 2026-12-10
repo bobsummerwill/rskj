@@ -17,25 +17,32 @@
  */
 package co.rsk.net.sync;
 
+import co.rsk.crypto.Keccak256;
 import co.rsk.net.Peer;
 import co.rsk.scoring.EventType;
 import org.ethereum.core.BlockIdentifier;
 
 import java.time.Duration;
-import java.util.*;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 public class DownloadingSkeletonSyncState extends BaseSelectedPeerSyncState {
 
+    // Give helpers a short opportunity to join once the selected chain is available.
     private static final Duration SKELETON_GRACE_WINDOW = Duration.ofSeconds(2);
 
     private final PeersInformation peersInformation;
-    private final Map<Peer, List<BlockIdentifier>> skeletons;
-    private final List<Peer> candidates;
-    private long connectionPoint;
-    private long expectedSkeletons;
-    private boolean selectedPeerAnswered;
-    private Duration timeSinceSelectedAnswered;
-
+    private final long connectionPoint;
+    private final Set<Peer> candidates = new LinkedHashSet<>();
+    private final Set<Peer> pending = new HashSet<>();
+    private final Map<Peer, List<BlockIdentifier>> skeletons = new HashMap<>();
+    private Duration timeSinceSelectedAnswered = Duration.ZERO;
+    private boolean requestsSent;
 
     public DownloadingSkeletonSyncState(SyncConfiguration syncConfiguration,
                                         SyncEventsHandler syncEventsHandler,
@@ -44,74 +51,114 @@ public class DownloadingSkeletonSyncState extends BaseSelectedPeerSyncState {
                                         long connectionPoint) {
         super(syncEventsHandler, syncConfiguration, peer);
         this.connectionPoint = connectionPoint;
-        this.skeletons = new HashMap<>();
-        this.selectedPeerAnswered = false;
-        this.timeSinceSelectedAnswered = Duration.ZERO;
         this.peersInformation = peersInformation;
-        this.candidates = new ArrayList<>(peersInformation.getBestPeerCandidates());
-        this.expectedSkeletons = this.candidates.size();
-    }
-
-    @Override
-    public void newSkeleton(List<BlockIdentifier> skeleton, Peer peer) {
-        boolean isSelectedPeer = peer.equals(selectedPeer);
-
-        // defensive programming: this should never happen
-        if (skeleton.size() < 2) {
-            peersInformation.reportEventToPeerScoring(peer, EventType.INVALID_MESSAGE,
-                    "Invalid skeleton received on {}", this.getClass());
-
-            // when the selected peer fails automatically all process restarts
-            if (isSelectedPeer){
-                syncEventsHandler.stopSyncing();
-                return;
-            }
-        } else {
-            skeletons.put(peer, skeleton);
-        }
-
-        expectedSkeletons--;
-        selectedPeerAnswered = selectedPeerAnswered || isSelectedPeer;
-
-        if (expectedSkeletons <= 0){
-            if (skeletons.isEmpty()){
-                syncEventsHandler.stopSyncing();
-                return;
-            }
-            Peer headerPeer = skeletons.containsKey(selectedPeer) ? selectedPeer : peer;
-            syncEventsHandler.startDownloadingHeaders(skeletons, connectionPoint, headerPeer);
-        }
-    }
-
-    @Override
-    public void tick(Duration duration) {
-        timeElapsed = timeElapsed.plus(duration);
-        if (selectedPeerAnswered) {
-            timeSinceSelectedAnswered = timeSinceSelectedAnswered.plus(duration);
-            if (!skeletons.isEmpty() && timeSinceSelectedAnswered.compareTo(SKELETON_GRACE_WINDOW) >= 0) {
-                syncEventsHandler.startDownloadingHeaders(skeletons, connectionPoint, selectedPeer);
-                return;
-            }
-        }
-        if (timeElapsed.compareTo(syncConfiguration.getTimeoutWaitingRequest()) >= 0) {
-            candidates.stream()
-                    .filter(c -> !skeletons.containsKey(c))
-                    .forEach(p ->
-                            peersInformation.reportEventToPeerScoring(p, EventType.TIMEOUT_MESSAGE,
-                                    "Timeout waiting skeleton on {}", this.getClass()));
-
-            // when the selected peer fails automatically all process restarts
-            if (!selectedPeerAnswered){
-                syncEventsHandler.stopSyncing();
-                return;
-            }
-
-            syncEventsHandler.startDownloadingHeaders(skeletons, connectionPoint, selectedPeer);
-        }
+        candidates.add(selectedPeer);
+        candidates.addAll(peersInformation.getBestPeerCandidates());
     }
 
     @Override
     public void onEnter() {
-        candidates.forEach(p -> syncEventsHandler.sendSkeletonRequest(p, connectionPoint));
+        if (!syncEventsHandler.tryAcquireForwardRequest(selectedPeer)) {
+            return;
+        }
+        requestsSent = true;
+        for (Peer peer : candidates) {
+            if (selectedPeer.equals(peer) || syncEventsHandler.tryAcquireForwardRequest(peer)) {
+                pending.add(peer);
+                syncEventsHandler.sendSkeletonRequest(peer, connectionPoint);
+            }
+        }
+    }
+
+    @Override
+    public void newSkeleton(List<BlockIdentifier> skeleton, Peer peer) {
+        if (!pending.remove(peer)) {
+            return;
+        }
+        if (!isValidSkeleton(skeleton)) {
+            if (selectedPeer.equals(peer)) {
+                pending.clear();
+                syncEventsHandler.onErrorSyncing(peer, EventType.INVALID_MESSAGE, "Invalid skeleton received on {}", getClass());
+                return;
+            }
+            peersInformation.reportEventToPeerScoring(peer, EventType.INVALID_MESSAGE, "Invalid skeleton received on {}", getClass());
+        } else if (skeleton.size() > 1 && skeleton.get(1).getNumber() > connectionPoint) {
+            skeletons.put(peer, skeleton);
+        } else if (selectedPeer.equals(peer)) {
+            pending.clear();
+            syncEventsHandler.onSyncIssue(peer, "Selected chain ends at connection point {}", connectionPoint);
+            return;
+        }
+        if (pending.isEmpty()) {
+            startHeaders();
+        }
+    }
+
+    private boolean isValidSkeleton(List<BlockIdentifier> skeleton) {
+        if (skeleton.isEmpty()) {
+            return false;
+        }
+        long previousHeight = skeleton.get(0).getNumber();
+        if (previousHeight < 0 || previousHeight > connectionPoint || (skeleton.size() == 1 && previousHeight != connectionPoint)) {
+            return false;
+        }
+        Set<Keccak256> hashes = new HashSet<>();
+        for (int i = 0; i < skeleton.size() && i <= syncConfiguration.getMaxSkeletonChunks(); i++) {
+            BlockIdentifier link = skeleton.get(i);
+            byte[] hash = link.getHash();
+            if (hash == null || hash.length != Keccak256.HASH_LEN || !hashes.add(new Keccak256(hash))) {
+                return false;
+            }
+            if (i > 0) {
+                long height = link.getNumber();
+                if (height <= previousHeight || height < connectionPoint || height - previousHeight > syncConfiguration.getChunkSize()
+                        || (height == connectionPoint && skeleton.size() > 2)) {
+                    return false;
+                }
+                previousHeight = height;
+            }
+        }
+        return true;
+    }
+
+    @Override
+    public void tick(Duration duration) {
+        if (!requestsSent) {
+            onEnter();
+            return;
+        }
+        if (pending.isEmpty()) {
+            return;
+        }
+        timeElapsed = timeElapsed.plus(duration);
+        if (skeletons.containsKey(selectedPeer)) {
+            timeSinceSelectedAnswered = timeSinceSelectedAnswered.plus(duration);
+            if (timeSinceSelectedAnswered.compareTo(SKELETON_GRACE_WINDOW) >= 0) {
+                startHeaders();
+                return;
+            }
+        }
+        if (timeElapsed.compareTo(syncConfiguration.getTimeoutWaitingRequest()) >= 0) {
+            boolean selectedTimedOut = pending.remove(selectedPeer);
+            pending.forEach(peer -> peersInformation.reportEventToPeerScoring(peer, EventType.TIMEOUT_MESSAGE,
+                    "Timeout waiting skeleton on {}", getClass()));
+            if (selectedTimedOut) {
+                pending.clear();
+                onMessageTimeOut();
+            } else {
+                startHeaders();
+            }
+        }
+    }
+
+    private void startHeaders() {
+        pending.clear();
+        Map<Peer, List<BlockIdentifier>> ordered = new LinkedHashMap<>();
+        for (Peer peer : candidates) {
+            if (skeletons.containsKey(peer)) {
+                ordered.put(peer, skeletons.get(peer));
+            }
+        }
+        syncEventsHandler.startDownloadingHeaders(ordered, connectionPoint, selectedPeer);
     }
 }

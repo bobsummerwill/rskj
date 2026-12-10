@@ -42,11 +42,16 @@ public class CheckingBestHeaderSyncState extends BaseSelectedPeerSyncState {
 
     @Override
     public void onEnter(){
-        trySendRequest();
+        sendWhenAvailable(() -> syncEventsHandler.sendBlockHeadersRequest(selectedPeer, miniChunk));
     }
 
     @Override
-    public void newBlockHeaders(Peer peer, List<BlockHeader> chunk){
+    public void newBlockHeaders(Peer peer, long requestId, List<BlockHeader> chunk){
+        if (chunk.size() != 1) {
+            syncEventsHandler.onErrorSyncing(selectedPeer, EventType.INVALID_MESSAGE,
+                    "Expected one best header on {}", getClass());
+            return;
+        }
         BlockHeader header = chunk.get(0);
         boolean unexpectedHeader = !ByteUtil.fastEquals(header.getHash().getBytes(), miniChunk.getHash());
         if (unexpectedHeader) {
@@ -65,7 +70,4 @@ public class CheckingBestHeaderSyncState extends BaseSelectedPeerSyncState {
         syncEventsHandler.startFindingConnectionPoint(selectedPeer);
     }
 
-    private void trySendRequest() {
-        syncEventsHandler.sendBlockHeadersRequest(selectedPeer, miniChunk);
-    }
 }

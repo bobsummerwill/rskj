@@ -32,7 +32,9 @@ import org.ethereum.db.BlockStore;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.spy;
@@ -211,9 +213,10 @@ class TwoAsyncNodeUsingSyncProcessorTest {
         BlockStore blockStore = spy(builder.getBlockStore());
         doReturn(1L).when(blockStore).getMinNumber();
 
+        AtomicLong nanos = new AtomicLong();
         SimpleAsyncNode node1 = SimpleAsyncNode.createNode(b1,
                 SyncConfiguration.IMMEDIATE_FOR_TESTING,
-                blockStore);
+                blockStore, nanos::get);
 
         SimpleAsyncNode node2 = SimpleAsyncNode.createNode(b2, SyncConfiguration.IMMEDIATE_FOR_TESTING);
 
@@ -222,9 +225,9 @@ class TwoAsyncNodeUsingSyncProcessorTest {
 
         node2.sendFullStatusTo(node1);
         // sync setup
-        node1.waitUntilNTasksWithTimeout(SyncUtils.syncSetupRequests(b2Size, b1Size, SyncConfiguration.IMMEDIATE_FOR_TESTING));
-        // request bodies
-        node1.waitExactlyNTasksWithTimeout(b2Size - b1Size - longSyncLimit + 1);
+        int setupMessages = SyncUtils.syncSetupRequests(b2Size, b1Size, SyncConfiguration.IMMEDIATE_FOR_TESTING);
+        node1.waitUntilNTasksWithTimeout(setupMessages);
+        waitForBodiesAcrossRateWindow(node1, nanos, setupMessages, fiveChunksSize - b1Size);
 
         Assertions.assertTrue(node1.getSyncProcessor().getExpectedResponses().isEmpty());
         Assertions.assertTrue(node2.getSyncProcessor().getExpectedResponses().isEmpty());
@@ -245,7 +248,8 @@ class TwoAsyncNodeUsingSyncProcessorTest {
         Blockchain b1 = builder.ofSize(300, false);
         Blockchain b2 = BlockChainBuilder.copyAndExtend(b1, 4000, false);
 
-        SimpleAsyncNode node1 = SimpleAsyncNode.createNode(b1, SyncConfiguration.IMMEDIATE_FOR_TESTING, builder.getBlockStore());
+        AtomicLong nanos = new AtomicLong();
+        SimpleAsyncNode node1 = SimpleAsyncNode.createNode(b1, SyncConfiguration.IMMEDIATE_FOR_TESTING, builder.getBlockStore(), nanos::get);
         SimpleAsyncNode node2 = SimpleAsyncNode.createNode(b2, SyncConfiguration.IMMEDIATE_FOR_TESTING);
 
         Assertions.assertEquals(300, node1.getBestBlock().getNumber());
@@ -258,11 +262,11 @@ class TwoAsyncNodeUsingSyncProcessorTest {
             // at the beginning and the end we might have different number of blocks to download
             int blocksToDownload = Math.toIntExact(expectedBestBlockNumber - currentBestBlock);
 
+            nanos.addAndGet(Duration.ofMinutes(1).toNanos());
             node2.sendFullStatusTo(node1);
-            node1.waitUntilNTasksWithTimeout(SyncUtils.syncSetupRequests(4300, currentBestBlock, SyncConfiguration.IMMEDIATE_FOR_TESTING));
-
-            // request bodies
-            node1.waitExactlyNTasksWithTimeout(blocksToDownload);
+            int setupMessages = SyncUtils.syncSetupRequests(4300, currentBestBlock, SyncConfiguration.IMMEDIATE_FOR_TESTING);
+            node1.waitUntilNTasksWithTimeout(setupMessages);
+            waitForBodiesAcrossRateWindow(node1, nanos, setupMessages, blocksToDownload);
 
             Assertions.assertTrue(node1.getSyncProcessor().getExpectedResponses().isEmpty());
             Assertions.assertTrue(node2.getSyncProcessor().getExpectedResponses().isEmpty());
@@ -281,4 +285,17 @@ class TwoAsyncNodeUsingSyncProcessorTest {
         Assertions.assertFalse(node2.getSyncProcessor().isSyncing());
     }
 
+    private void waitForBodiesAcrossRateWindow(SimpleAsyncNode node, AtomicLong nanos, int setupMessages, int bodies) {
+        // The initial status arrives unsolicited. Every other setup message answers an outbound request.
+        int available = 850 - (setupMessages - 1);
+        if (bodies > available) {
+            node.waitExactlyNTasksWithTimeout(available);
+            Duration window = Duration.ofMinutes(1);
+            nanos.addAndGet(window.toNanos());
+            node.tick(window);
+            node.waitExactlyNTasksWithTimeout(bodies - available);
+        } else {
+            node.waitExactlyNTasksWithTimeout(bodies);
+        }
+    }
 }

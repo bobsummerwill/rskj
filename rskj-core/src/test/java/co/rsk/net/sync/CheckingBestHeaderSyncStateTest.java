@@ -57,9 +57,17 @@ class CheckingBestHeaderSyncStateTest {
 
     @Test
     void onEnterContinue() {
+        when(syncEventsHandler.tryAcquireForwardRequest(peer)).thenReturn(true);
         state.onEnter();
         ChunkDescriptor chunk = new ChunkDescriptor(HASH_1, 1);
         verify(syncEventsHandler, times(1)).sendBlockHeadersRequest(peer, chunk);
+    }
+
+    @Test
+    void emptyBestHeaderReplyStopsChecking() {
+        state.newBlockHeaders(peer, 1L, Collections.emptyList());
+        verify(syncEventsHandler).onErrorSyncing(eq(peer), eq(EventType.INVALID_MESSAGE), anyString(), any());
+        verify(syncEventsHandler, never()).startFindingConnectionPoint(any());
     }
 
     @Test
@@ -68,7 +76,7 @@ class CheckingBestHeaderSyncStateTest {
         when(header.getHash().getBytes()).thenReturn(HASH_1);
         when(blockHeaderValidationRule.isValid(header)).thenReturn(true);
 
-        state.newBlockHeaders(null, Collections.singletonList(header));
+        state.newBlockHeaders(null, 1L, Collections.singletonList(header));
 
         verify(syncEventsHandler, times(1)).startFindingConnectionPoint(peer);
     }
@@ -79,7 +87,7 @@ class CheckingBestHeaderSyncStateTest {
         when(header.getHash().getBytes()).thenReturn(HASH_1);
         when(blockHeaderValidationRule.isValid(header)).thenReturn(false);
 
-        state.newBlockHeaders(null, Collections.singletonList(header));
+        state.newBlockHeaders(null, 1L, Collections.singletonList(header));
 
         verify(syncEventsHandler, times(1))
                 .onErrorSyncing(peer, EventType.INVALID_HEADER,
@@ -92,7 +100,7 @@ class CheckingBestHeaderSyncStateTest {
         when(header.getHash().getBytes()).thenReturn(HashUtil.sha256(new byte[]{5}));
         when(blockHeaderValidationRule.isValid(header)).thenReturn(true);
 
-        state.newBlockHeaders(null, Collections.singletonList(header));
+        state.newBlockHeaders(null, 1L, Collections.singletonList(header));
 
         verify(syncEventsHandler, times(1))
                 .onErrorSyncing(peer, EventType.INVALID_HEADER,

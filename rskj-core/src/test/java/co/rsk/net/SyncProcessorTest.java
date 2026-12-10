@@ -39,6 +39,7 @@ import org.junit.jupiter.api.Test;
 import java.math.BigInteger;
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.mockito.Mockito.*;
 
@@ -617,10 +618,6 @@ class SyncProcessorTest {
         List<Transaction> transactions = blockchain.getBestBlock().getTransactionsList();
         List<BlockHeader> uncles = blockchain.getBestBlock().getUncleList();
         BlockHeaderExtension extension = blockchain.getBestBlock().getHeader().getExtension();
-        long lastRequestId = TestUtils.generateLong("lastRequestId");
-        BodyResponseMessage response = new BodyResponseMessage(lastRequestId, transactions, uncles, extension);
-        processor.registerExpectedMessage(response);
-
         Deque<BlockHeader> headerStack = new ArrayDeque<>();
         headerStack.add(block.getHeader());
         List<Deque<BlockHeader>> headers = new ArrayList<>();
@@ -628,17 +625,17 @@ class SyncProcessorTest {
 
         List<BlockIdentifier> bids = new ArrayList<>();
         bids.add(new BlockIdentifier(blockchain.getBlockByNumber(0).getHash().getBytes(), 0));
-        bids.add(new BlockIdentifier(block.getHash().getBytes(), 1));
+        bids.add(new BlockIdentifier(block.getHash().getBytes(), block.getNumber()));
 
         processor.startDownloadingBodies(headers, Collections.singletonMap(sender, bids), sender);
-        ((DownloadingBodiesSyncState)processor.getSyncState()).expectBodyResponseFor(lastRequestId, sender.getPeerNodeID(), block.getHeader());
+        BodyRequestMessage request = (BodyRequestMessage) sender.getMessages().get(0);
+        BodyResponseMessage response = new BodyResponseMessage(request.getId(), transactions, uncles, extension);
 
         processor.processBodyResponse(sender, response);
 
         Assertions.assertEquals(11, blockchain.getBestBlock().getNumber());
         Assertions.assertArrayEquals(block.getHash().getBytes(), blockchain.getBestBlockHash());
         Assertions.assertTrue(processor.getExpectedResponses().isEmpty());
-        System.out.println(block.getHeader().getVersion());
     }
 
     @Test
@@ -689,23 +686,18 @@ class SyncProcessorTest {
         List<Transaction> txs = new ArrayList<>();
         txs.add(tx);
 
-        long lastRequestId = TestUtils.generateLong("lastRequestId");
-        BodyResponseMessage response = new BodyResponseMessage(lastRequestId, txs, uncles, extension);
-        processor.registerExpectedMessage(response);
-
         Deque<BlockHeader> headerStack = new ArrayDeque<>();
-        headerStack.add(block.getHeader());
-        headerStack.add(block.getHeader());
         headerStack.add(block.getHeader());
         List<Deque<BlockHeader>> headers = new ArrayList<>();
         headers.add(headerStack);
 
         List<BlockIdentifier> bids = new ArrayList<>();
         bids.add(new BlockIdentifier(blockchain.getBlockByNumber(0).getHash().getBytes(), 0));
-        bids.add(new BlockIdentifier(block.getHash().getBytes(), 1));
+        bids.add(new BlockIdentifier(block.getHash().getBytes(), block.getNumber()));
 
         processor.startDownloadingBodies(headers, Collections.singletonMap(sender, bids), sender);
-        ((DownloadingBodiesSyncState)processor.getSyncState()).expectBodyResponseFor(lastRequestId, sender.getPeerNodeID(), block.getHeader());
+        BodyRequestMessage request = (BodyRequestMessage) sender.getMessages().get(0);
+        BodyResponseMessage response = new BodyResponseMessage(request.getId(), txs, uncles, extension);
         processor.processBodyResponse(sender, response);
 
         Assertions.assertEquals(10, blockchain.getBestBlock().getNumber());
@@ -840,10 +832,6 @@ class SyncProcessorTest {
         List<Transaction> transactions = block.getTransactionsList();
         List<BlockHeader> uncles = block.getUncleList();
         BlockHeaderExtension extension = block.getHeader().getExtension();
-        long lastRequestId = TestUtils.generateLong("lastRequestId");
-        BodyResponseMessage response = new BodyResponseMessage(lastRequestId, transactions, uncles, extension);
-        processor.registerExpectedMessage(response);
-
         Deque<BlockHeader> headerStack = new ArrayDeque<>();
         headerStack.add(block.getHeader());
         List<Deque<BlockHeader>> headers = new ArrayList<>();
@@ -851,10 +839,11 @@ class SyncProcessorTest {
 
         List<BlockIdentifier> bids = new ArrayList<>();
         bids.add(new BlockIdentifier(blockchain.getBlockByNumber(0).getHash().getBytes(), 0));
-        bids.add(new BlockIdentifier(block.getHash().getBytes(), 1));
+        bids.add(new BlockIdentifier(block.getHash().getBytes(), block.getNumber()));
 
         processor.startDownloadingBodies(headers, Collections.singletonMap(sender, bids), sender);
-        ((DownloadingBodiesSyncState)processor.getSyncState()).expectBodyResponseFor(lastRequestId, sender.getPeerNodeID(), block.getHeader());
+        BodyRequestMessage request = (BodyRequestMessage) sender.getMessages().get(0);
+        BodyResponseMessage response = new BodyResponseMessage(request.getId(), transactions, uncles, extension);
 
         processor.processBodyResponse(sender, response);
 
@@ -932,22 +921,7 @@ class SyncProcessorTest {
         BlockHeadersRequestMessage requestMessage = (BlockHeadersRequestMessage) messages.get(0);
         processor.processBlockHeadersResponse(sender, new BlockHeadersResponseMessage(requestMessage.getId(), Collections.singletonList(advancedBlockchain.getBestBlock().getHeader())));
 
-        long[] expectedHeights = new long[] { 50, 25, 12, 6, 3, 1};
-
-        for (int k = 0; k < expectedHeights.length; k++) {
-            Assertions.assertEquals( k + 2, messages.size());
-            Message message = messages.get(k + 1);
-            Assertions.assertEquals(MessageType.BLOCK_HASH_REQUEST_MESSAGE, message.getMessageType());
-            BlockHashRequestMessage request = (BlockHashRequestMessage)message;
-            long requestId = request.getId();
-            Assertions.assertEquals(expectedHeights[k], request.getHeight());
-
-            Block block = advancedBlockchain.getBlockByNumber(expectedHeights[k]);
-
-            processor.processBlockHashResponse(sender, new BlockHashResponseMessage(requestId, block.getHash().getBytes()));
-        }
-
-        Assertions.assertEquals(expectedHeights.length + 2, messages.size());
+        Assertions.assertEquals(2, messages.size());
 
         Message message = messages.get(messages.size() - 1);
 
@@ -992,21 +966,10 @@ class SyncProcessorTest {
         BlockHeadersRequestMessage requestMessage = (BlockHeadersRequestMessage) messages.get(0);
         processor.processBlockHeadersResponse(sender, new BlockHeadersResponseMessage(requestMessage.getId(), Collections.singletonList(advancedBlockchain.getBestBlock().getHeader())));
 
-        long[] binarySearchHeights = new long[] { 30 };
-        for (int k = 0; k < binarySearchHeights.length; k++) {
-            Assertions.assertEquals(k + 2, messages.size());
-            Message message = messages.get(k + 1);
-            Assertions.assertEquals(MessageType.BLOCK_HASH_REQUEST_MESSAGE, message.getMessageType());
-            BlockHashRequestMessage request = (BlockHashRequestMessage)message;
-            long requestId = request.getId();
-            Assertions.assertEquals(binarySearchHeights[k], request.getHeight());
-
-            Block block = advancedBlockchain.getBlockByNumber(binarySearchHeights[k]);
-
-            processor.processBlockHashResponse(sender, new BlockHashResponseMessage(requestId, block.getHash().getBytes()));
-        }
-
-        Assertions.assertEquals(binarySearchHeights.length + 2, messages.size());
+        BlockHashRequestMessage tipProbe = (BlockHashRequestMessage) messages.get(1);
+        Assertions.assertEquals(30, tipProbe.getHeight());
+        processor.processBlockHashResponse(sender, new BlockHashResponseMessage(tipProbe.getId(), advancedBlockchain.getBlockByNumber(30).getHash().getBytes()));
+        Assertions.assertEquals(3, messages.size());
 
         Message message = messages.get(messages.size() - 1);
 
@@ -1016,6 +979,95 @@ class SyncProcessorTest {
 
         Assertions.assertEquals(30, request.getStartNumber());
         Assertions.assertEquals(1, processor.getExpectedResponses().size());
+    }
+
+    @Test
+    void forwardPhasesShareOneBudgetAndOnlyTheRequestedPeerCanCompleteEachRequest() {
+        BlockChainBuilder builder = new BlockChainBuilder();
+        Blockchain local = builder.ofSize(1);
+        Blockchain remote = BlockChainBuilder.copyAndExtend(local, 2);
+        SimplePeer selected = new SimplePeer(new byte[]{1});
+        SimplePeer other = new SimplePeer(new byte[]{2});
+        SyncConfiguration syncConfig = SyncConfiguration.IMMEDIATE_FOR_TESTING;
+        ChannelManager channels = mock(ChannelManager.class);
+        when(channels.getActivePeers()).thenReturn(List.of(selected));
+        AtomicLong nanos = new AtomicLong();
+        PeersInformation peers = new PeersInformation(channels, syncConfig, local, getPeerScoringManager(), nanos::get);
+        for (int i = 0; i < 845; i++) {
+            Assertions.assertTrue(peers.tryAcquireRequest(selected));
+        }
+        BlockSyncService blocks = new BlockSyncService(config, new NetBlockStore(), local, new BlockNodeInformation(),
+                syncConfig, DummyBlockValidator.VALID_RESULT_INSTANCE);
+        SyncProcessor processor = new SyncProcessor(local, builder.getBlockStore(), mock(ConsensusValidationMainchainView.class),
+                blocks, syncConfig, blockFactory, new DummyBlockValidationRule(), new SyncBlockValidatorRule(
+                        new BlockUnclesHashValidationRule(), new BlockRootValidationRule(config.getActivationConfig())),
+                DIFFICULTY_CALCULATOR, peers, mock(Genesis.class), mock(EthereumListener.class));
+
+        processor.processStatus(selected, StatusUtils.fromBlockchain(remote));
+        List<Message> sent = selected.getMessages();
+        BlockHeadersRequestMessage best = (BlockHeadersRequestMessage) sent.get(0);
+        BlockHeadersResponseMessage bestReply = new BlockHeadersResponseMessage(best.getId(), List.of(remote.getBestBlock().getHeader()));
+        processor.processBlockHeadersResponse(other, bestReply);
+        Assertions.assertEquals(Set.of(best.getId()), processor.getExpectedResponses().keySet());
+        processor.processBlockHeadersResponse(selected, bestReply);
+
+        BlockHashRequestMessage probe = (BlockHashRequestMessage) sent.get(1);
+        BlockHashResponseMessage hash = new BlockHashResponseMessage(probe.getId(), local.getBestBlockHash());
+        processor.processBlockHashResponse(other, hash);
+        Assertions.assertEquals(Set.of(probe.getId()), processor.getExpectedResponses().keySet());
+        processor.processBlockHashResponse(selected, hash);
+
+        SkeletonRequestMessage skeleton = (SkeletonRequestMessage) sent.get(2);
+        SkeletonResponseMessage links = new SkeletonResponseMessage(skeleton.getId(), List.of(
+                new BlockIdentifier(remote.getBlockByNumber(0).getHash().getBytes(), 0),
+                new BlockIdentifier(remote.getBestBlockHash(), 3)));
+        processor.processSkeletonResponse(other, links);
+        Assertions.assertEquals(Set.of(skeleton.getId()), processor.getExpectedResponses().keySet());
+        processor.processSkeletonResponse(selected, links);
+
+        BlockHeadersRequestMessage chunk = (BlockHeadersRequestMessage) sent.get(3);
+        Block second = remote.getBlockByNumber(2);
+        processor.processBlockHeadersResponse(selected, new BlockHeadersResponseMessage(chunk.getId(),
+                List.of(remote.getBestBlock().getHeader(), second.getHeader())));
+        BodyRequestMessage body = (BodyRequestMessage) sent.get(4);
+        BodyResponseMessage bodyReply = new BodyResponseMessage(body.getId(), second.getTransactionsList(),
+                second.getUncleList(), second.getHeader().getExtension());
+        processor.processBodyResponse(other, bodyReply);
+        Assertions.assertEquals(Set.of(body.getId()), processor.getExpectedResponses().keySet());
+        processor.processBodyResponse(selected, bodyReply);
+        Assertions.assertEquals(2, local.getBestBlock().getNumber());
+        Assertions.assertEquals(5, sent.size());
+        Assertions.assertTrue(processor.getExpectedResponses().isEmpty());
+
+        nanos.set(Duration.ofMinutes(1).toNanos());
+        processor.onTimePassed(Duration.ofMinutes(1));
+        Assertions.assertEquals(6, sent.size());
+        BodyRequestMessage last = (BodyRequestMessage) sent.get(5);
+        Block tip = remote.getBestBlock();
+        processor.processBodyResponse(selected, new BodyResponseMessage(last.getId(), tip.getTransactionsList(),
+                tip.getUncleList(), tip.getHeader().getExtension()));
+        Assertions.assertEquals(tip.getHash(), local.getBestBlock().getHash());
+        Assertions.assertTrue(processor.getExpectedResponses().isEmpty());
+    }
+
+    @Test
+    void changedConnectionPointRestartsBeforeAnyBodiesAreRequested() {
+        Blockchain local = new BlockChainBuilder().ofSize(0);
+        SimplePeer peer = new SimplePeer(new byte[]{1});
+        BlockHeader first = mock(BlockHeader.class);
+        when(first.getNumber()).thenReturn(2L);
+        when(first.getParentHash()).thenReturn(Keccak256.ZERO_HASH);
+        ConsensusValidationMainchainView view = mock(ConsensusValidationMainchainView.class);
+        SyncProcessor processor = new SyncProcessor(local, mock(BlockStore.class), view, mock(BlockSyncService.class),
+                SyncConfiguration.DEFAULT, blockFactory, new DummyBlockValidationRule(), mock(SyncBlockValidatorRule.class),
+                DIFFICULTY_CALCULATOR, new PeersInformation(getChannelManager(), SyncConfiguration.DEFAULT, local, getPeerScoringManager()),
+                mock(Genesis.class), mock(EthereumListener.class));
+
+        processor.startDownloadingBodies(List.of(new ArrayDeque<>(List.of(first))), Map.of(peer, List.of()), peer);
+
+        Assertions.assertTrue(peer.getMessages().isEmpty());
+        Assertions.assertInstanceOf(PeerAndModeDecidingSyncState.class, processor.getSyncState());
+        verify(view).setPendingHeaders(Collections.emptyMap());
     }
 
     @Test
@@ -1047,14 +1099,14 @@ class SyncProcessorTest {
         int step = 10;
         int linkCount = 9;
         processor.startDownloadingSkeleton(connectionPoint, sender);
-        List<BlockIdentifier> blockIdentifiers = buildSkeleton(blockchain, connectionPoint, step, linkCount);
+        List<BlockIdentifier> blockIdentifiers = buildSkeleton(new BlockChainBuilder().ofSize(90), connectionPoint, step, linkCount);
 
-        SkeletonResponseMessage response = new SkeletonResponseMessage(TestUtils.generateLong("response"), blockIdentifiers);
-        processor.registerExpectedMessage(response);
+        SkeletonRequestMessage skeletonRequest = (SkeletonRequestMessage) sender.getMessages().get(0);
+        SkeletonResponseMessage response = new SkeletonResponseMessage(skeletonRequest.getId(), blockIdentifiers);
         processor.processSkeletonResponse(sender, response);
 
         Assertions.assertFalse(sender.getMessages().isEmpty());
-        Message message = sender.getMessages().get(0);
+        Message message = sender.getMessages().get(1);
         Assertions.assertEquals(MessageType.BLOCK_HEADERS_REQUEST_MESSAGE, message.getMessageType());
 
         BlockHeadersRequestMessage request = (BlockHeadersRequestMessage) message;
@@ -1062,10 +1114,6 @@ class SyncProcessorTest {
         Assertions.assertArrayEquals(blockIdentifiers.get(1).getHash(), request.getHash());
         Assertions.assertEquals(10, request.getCount());
 
-        DownloadingHeadersSyncState syncState = (DownloadingHeadersSyncState) processor.getSyncState();
-        List<BlockIdentifier> skeleton = syncState.getSkeleton();
-
-        Assertions.assertEquals(10, skeleton.size());
         Assertions.assertEquals(SyncConfiguration.IMMEDIATE_FOR_TESTING.getMaxSkeletonChunks(), processor.getExpectedResponses().size());
     }
 
@@ -1129,14 +1177,14 @@ class SyncProcessorTest {
         int step = 10;
         int linkCount = 10;
         processor.startDownloadingSkeleton(connectionPoint, sender);
-        List<BlockIdentifier> blockIdentifiers = buildSkeleton(blockchain, connectionPoint, step, linkCount);
+        List<BlockIdentifier> blockIdentifiers = buildSkeleton(new BlockChainBuilder().ofSize(120), connectionPoint, step, linkCount);
 
-        SkeletonResponseMessage response = new SkeletonResponseMessage(TestUtils.generateLong("response"), blockIdentifiers);
-        processor.registerExpectedMessage(response);
+        SkeletonRequestMessage skeletonRequest = (SkeletonRequestMessage) sender.getMessages().get(0);
+        SkeletonResponseMessage response = new SkeletonResponseMessage(skeletonRequest.getId(), blockIdentifiers);
         processor.processSkeletonResponse(sender, response);
 
 
-        Message message = sender.getMessages().get(0);
+        Message message = sender.getMessages().get(1);
         Assertions.assertEquals(MessageType.BLOCK_HEADERS_REQUEST_MESSAGE, message.getMessageType());
 
         BlockHeadersRequestMessage request = (BlockHeadersRequestMessage) message;
@@ -1169,7 +1217,7 @@ class SyncProcessorTest {
                 mock(Genesis.class),
                 listener);
 
-        peersInformation.registerPeer(peer);
+        peersInformation.getOrRegisterPeer(peer);
 
         Block block = mock(Block.class);
         doReturn(1L).when(block).getNumber();

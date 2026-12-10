@@ -138,7 +138,7 @@ public class SyncProcessor implements SyncEventsHandler {
 
     public void processStatus(Peer sender, Status status) {
         logger.debug("Receiving syncState from node {} block {} {}", sender.getPeerNodeID(), status.getBestBlockNumber(), HashUtil.toPrintableHash(status.getBestBlockHash()));
-        peersInformation.registerPeer(sender).setStatus(status);
+        peersInformation.registerPeer(sender, status);
         syncState.newPeerStatus();
     }
 
@@ -148,8 +148,7 @@ public class SyncProcessor implements SyncEventsHandler {
 
         long messageId = message.getId();
         MessageType messageType = message.getMessageType();
-        if (isPending(messageId, messageType)) {
-            removePendingMessage(messageId, messageType);
+        if (takePendingResponse(peer, messageId, messageType)) {
             syncState.newSkeleton(message.getBlockIdentifiers(), peer);
         } else {
             notifyUnexpectedMessageToPeerScoring(peer, "skeleton");
@@ -163,8 +162,7 @@ public class SyncProcessor implements SyncEventsHandler {
 
         long messageId = message.getId();
         MessageType messageType = message.getMessageType();
-        if (isPending(messageId, messageType)) {
-            removePendingMessage(messageId, messageType);
+        if (takePendingResponse(peer, messageId, messageType)) {
             syncState.newConnectionPointData(message.getHash());
         } else {
             notifyUnexpectedMessageToPeerScoring(peer, "block hash");
@@ -177,8 +175,7 @@ public class SyncProcessor implements SyncEventsHandler {
 
         long messageId = message.getId();
         MessageType messageType = message.getMessageType();
-        if (isPending(messageId, messageType)) {
-            removePendingMessage(messageId, messageType);
+        if (takePendingResponse(peer, messageId, messageType)) {
             syncState.newBlockHeaders(peer, message);
         } else {
             notifyUnexpectedMessageToPeerScoring(peer, "block headers");
@@ -191,8 +188,7 @@ public class SyncProcessor implements SyncEventsHandler {
 
         long messageId = message.getId();
         MessageType messageType = message.getMessageType();
-        if (isPending(messageId, messageType)) {
-            removePendingMessage(messageId, messageType);
+        if (takePendingResponse(peer, messageId, messageType)) {
             syncState.newBody(message, peer);
         } else {
             notifyUnexpectedMessageToPeerScoring(peer, "body");
@@ -217,8 +213,7 @@ public class SyncProcessor implements SyncEventsHandler {
 
         long messageId = message.getId();
         MessageType messageType = message.getMessageType();
-        if (isPending(messageId, messageType)) {
-            removePendingMessage(messageId, messageType);
+        if (takePendingResponse(peer, messageId, messageType)) {
             blockSyncService.processBlock(message.getBlock(), peer, false);
         } else {
             notifyUnexpectedMessageToPeerScoring(peer, "block");
@@ -230,8 +225,7 @@ public class SyncProcessor implements SyncEventsHandler {
 
         long messageId = responseMessage.getId();
         MessageType messageType = responseMessage.getMessageType();
-        if (isPending(messageId, messageType)) {
-            removePendingMessage(messageId, messageType);
+        if (takePendingResponse(peer, messageId, messageType)) {
             syncState.onSnapStatus(peer, responseMessage);
         } else {
             notifyUnexpectedMessageToPeerScoring(peer, "snap status");
@@ -243,8 +237,7 @@ public class SyncProcessor implements SyncEventsHandler {
 
         long messageId = responseMessage.getId();
         MessageType messageType = responseMessage.getMessageType();
-        if (isPending(messageId, messageType)) {
-            removePendingMessage(messageId, messageType);
+        if (takePendingResponse(peer, messageId, messageType)) {
             syncState.onSnapBlocks(peer, responseMessage);
         } else {
             notifyUnexpectedMessageToPeerScoring(peer, "snap blocks");
@@ -256,12 +249,16 @@ public class SyncProcessor implements SyncEventsHandler {
 
         long messageId = responseMessage.getId();
         MessageType messageType = responseMessage.getMessageType();
-        if (isPending(messageId, messageType)) {
-            removePendingMessage(messageId, messageType);
+        if (takePendingResponse(peer, messageId, messageType)) {
             syncState.onSnapStateChunk(peer, responseMessage);
         } else {
             notifyUnexpectedMessageToPeerScoring(peer, "snap state chunk");
         }
+    }
+
+    @Override
+    public boolean tryAcquireForwardRequest(Peer peer) {
+        return peersInformation.tryAcquireRequest(peer);
     }
 
     @Override
@@ -279,12 +276,13 @@ public class SyncProcessor implements SyncEventsHandler {
     }
 
     @Override
-    public void sendBlockHeadersRequest(Peer peer, ChunkDescriptor chunk) {
+    public long sendBlockHeadersRequest(Peer peer, ChunkDescriptor chunk) {
         logger.debug("Send headers request to node {}", peer.getPeerNodeID());
 
         BlockHeadersRequestMessage message =
                 new BlockHeadersRequestMessage(nextMessageId(), chunk.getHash(), chunk.getCount());
         sendMessage(peer, message);
+        return message.getId();
     }
 
     @Override
@@ -325,9 +323,14 @@ public class SyncProcessor implements SyncEventsHandler {
     @Override
     public void startDownloadingBodies(
             List<Deque<BlockHeader>> pendingHeaders, Map<Peer, List<BlockIdentifier>> skeletons, Peer peer) {
-        // we keep track of best known block and we start to trust it when all headers are validated
-        List<BlockIdentifier> selectedSkeleton = skeletons.get(peer);
-        final long peerBestBlockNumber = selectedSkeleton.get(selectedSkeleton.size() - 1).getNumber();
+        BlockHeader first = pendingHeaders.get(0).getFirst();
+        Block parent = blockchain.getBlockByHash(first.getParentHash().getBytes());
+        if (parent == null || parent.getNumber() != first.getNumber() - 1) {
+            consensusValidationMainchainView.setPendingHeaders(Collections.emptyMap());
+            onSyncIssue(peer, "Connection point changed before downloading block {}", first.getNumber());
+            return;
+        }
+        long peerBestBlockNumber = pendingHeaders.get(pendingHeaders.size() - 1).getLast().getNumber();
 
         if (peerBestBlockNumber > blockSyncService.getLastKnownBlockNumber()) {
             blockSyncService.setLastKnownBlockNumber(peerBestBlockNumber);
@@ -446,8 +449,13 @@ public class SyncProcessor implements SyncEventsHandler {
     }
 
     @Override
-    public void onErrorSyncing(Peer peer, EventType eventType, String message, Object... arguments) {
+    public void onPeerError(Peer peer, EventType eventType, String message, Object... arguments) {
         peersInformation.processSyncingError(peer, eventType, message, arguments);
+    }
+
+    @Override
+    public void onErrorSyncing(Peer peer, EventType eventType, String message, Object... arguments) {
+        onPeerError(peer, eventType, message, arguments);
         stopSyncing();
     }
 
@@ -460,7 +468,7 @@ public class SyncProcessor implements SyncEventsHandler {
     private void sendMessage(Peer peer, MessageWithId message) {
         MessageType messageType = message.getResponseMessageType();
         long messageId = message.getId();
-        pendingMessages.put(messageId, new MessageInfo(messageType));
+        pendingMessages.put(messageId, new MessageInfo(messageType, peer));
         logger.trace("Pending {}@{} ADDED for {}", messageType, messageId, peer.getPeerNodeID());
         peer.sendMessage(message);
     }
@@ -498,12 +506,12 @@ public class SyncProcessor implements SyncEventsHandler {
 
     @Override
     public void registerPendingMessage(@Nonnull MessageWithId message) {
-        pendingMessages.put(message.getId(), new MessageInfo(message.getResponseMessageType()));
+        pendingMessages.put(message.getId(), new MessageInfo(message.getResponseMessageType(), null));
     }
 
     @VisibleForTesting
     public void registerExpectedMessage(MessageWithId message) {
-        pendingMessages.put(message.getId(), new MessageInfo(message.getMessageType()));
+        pendingMessages.put(message.getId(), new MessageInfo(message.getMessageType(), null));
     }
 
     @VisibleForTesting
@@ -516,16 +524,16 @@ public class SyncProcessor implements SyncEventsHandler {
         return pendingMessages;
     }
 
-    private boolean isPending(long messageId, MessageType messageType) {
-        MessageInfo messageInfo = pendingMessages.get(messageId);
-        return messageInfo != null && messageInfo.type == messageType;
-    }
-
-    private void removePendingMessage(long messageId, MessageType messageType) {
-        MessageInfo messageInfo = pendingMessages.remove(messageId);
-        long taskWaitTimeInSeconds = messageInfo.getLifeTimeInSeconds();
+    private boolean takePendingResponse(Peer peer, long messageId, MessageType messageType) {
+        MessageInfo expected = pendingMessages.get(messageId);
+        if (expected == null || expected.type != messageType || (expected.peer != null && !expected.peer.equals(peer))
+                || !pendingMessages.remove(messageId, expected)) {
+            return false;
+        }
+        long taskWaitTimeInSeconds = expected.getLifeTimeInSeconds();
         logger.trace("Pending {}@{} REMOVED after [{}]s", messageType, messageId, taskWaitTimeInSeconds);
         logDelays(messageId, messageType, taskWaitTimeInSeconds);
+        return true;
     }
 
     private void logDelays(long messageId, MessageType messageType, long taskWaitTimeInSeconds) {
@@ -551,8 +559,10 @@ public class SyncProcessor implements SyncEventsHandler {
     private static class MessageInfo {
         private final MessageType type;
         private final long creationTime;
+        private final Peer peer;
 
-        MessageInfo(MessageType type) {
+        MessageInfo(MessageType type, @Nullable Peer peer) {
+            this.peer = peer;
             this.type = type;
             this.creationTime = System.currentTimeMillis();
         }

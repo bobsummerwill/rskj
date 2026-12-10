@@ -31,6 +31,7 @@ import org.ethereum.net.server.Channel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayDeque;
 import java.util.Queue;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -54,6 +55,9 @@ import static org.ethereum.net.message.StaticMessages.DISCONNECT_MESSAGE;
  */
 public class MessageQueue {
 
+    // Bound each drain so an outstanding request gets a turn on every timer tick.
+    private static final int MAX_RESPOND_BATCH = 64;
+
     private static final Logger logger = LoggerFactory.getLogger("net");
     private static final PanicProcessor panicProcessor = new PanicProcessor();
 
@@ -65,20 +69,30 @@ public class MessageQueue {
         }
     });
 
-    private Queue<MessageRoundtrip> requestQueue = new LinkedBlockingQueue<>();
-    private Queue<MessageRoundtrip> respondQueue = new LinkedBlockingQueue<>();
+    private final ScheduledExecutorService scheduler;
+    private final Queue<MessageRoundtrip> requestQueue = new ArrayDeque<>();
+    private final Queue<MessageRoundtrip> respondQueue = new ArrayDeque<>();
     private ChannelHandlerContext ctx = null;
 
-    boolean hasPing = false;
+    private boolean hasPing;
+    private boolean closed;
     private ScheduledFuture<?> timerTask;
     private Channel channel;
 
     public MessageQueue() {
+        this(timer);
     }
 
-    public void activate(ChannelHandlerContext ctx) {
+    MessageQueue(ScheduledExecutorService scheduler) {
+        this.scheduler = scheduler;
+    }
+
+    public synchronized void activate(ChannelHandlerContext ctx) {
+        if (closed || timerTask != null) {
+            return;
+        }
         this.ctx = ctx;
-        timerTask = timer.scheduleAtFixedRate(new Runnable() {
+        timerTask = scheduler.scheduleAtFixedRate(new Runnable() {
             public void run() {
                 try {
                     nudgeQueue();
@@ -94,7 +108,10 @@ public class MessageQueue {
         this.channel = channel;
     }
 
-    public void sendMessage(Message msg) {
+    public synchronized void sendMessage(Message msg) {
+        if (closed) {
+            return;
+        }
         if (msg instanceof PingMessage) {
             if (hasPing) {
                 return;
@@ -115,24 +132,26 @@ public class MessageQueue {
         disconnect(new DisconnectMessage(reason));
     }
 
-    private void disconnect(DisconnectMessage msg) {
-        ctx.writeAndFlush(msg);
-        ctx.close();
+    private synchronized void disconnect(DisconnectMessage msg) {
+        if (!closed) {
+            close();
+            ctx.writeAndFlush(msg);
+            ctx.close();
+        }
     }
 
-    public void receivedMessage(Message msg) throws InterruptedException {
+    public synchronized void receivedMessage(Message msg) throws InterruptedException {
 
         MessageRoundtrip messageRoundtrip = requestQueue.peek();
-        if (messageRoundtrip != null) {
+        if (messageRoundtrip != null && messageRoundtrip.getRetryTimes() > 0 && !messageRoundtrip.isAnswered()) {
             Message waitingMessage = messageRoundtrip.getMsg();
-
-            if (waitingMessage instanceof PingMessage) {
-                hasPing = false;
-            }
 
             if (waitingMessage.getAnswerMessage() != null
                     && msg.getClass() == waitingMessage.getAnswerMessage()) {
                 messageRoundtrip.answer();
+                if (waitingMessage instanceof PingMessage) {
+                    hasPing = false;
+                }
                 if (waitingMessage instanceof EthMessage) {
                     channel.getPeerStats().pong(messageRoundtrip.lastTimestamp);
                 }
@@ -148,9 +167,10 @@ public class MessageQueue {
         }
     }
 
-    private static final int MAX_RESPOND_BATCH = 64;
-
-    private void nudgeQueue() {
+    private synchronized void nudgeQueue() {
+        if (closed) {
+            return;
+        }
         // remove last answered message on the queue
         removeAnsweredMessage(requestQueue.peek());
         // Drain outbound fire-and-forget messages (including RskMessage) in bounded batches
@@ -180,7 +200,10 @@ public class MessageQueue {
         }
     }
 
-    public void close() {
+    public synchronized void close() {
+        closed = true;
+        requestQueue.clear();
+        respondQueue.clear();
         if (timerTask != null) {
             timerTask.cancel(false);
         }

@@ -17,19 +17,20 @@
  */
 package co.rsk.net.sync;
 
+import co.rsk.crypto.Keccak256;
 import co.rsk.net.Peer;
+import co.rsk.scoring.EventType;
+import org.ethereum.core.Block;
 import org.ethereum.db.BlockStore;
-
-import java.util.Optional;
 
 public class FindingConnectionPointSyncState extends BaseSelectedPeerSyncState {
 
     private final BlockStore blockStore;
     private final long minNumber;
+    private final long upperBound;
     private final long peerBestBlockNumber;
-    private ConnectionPointFinder connectionPointFinder;
-    private boolean probingLocalTip;
-    private long probedHeight;
+    private final ConnectionPointFinder finder;
+    private long requestedHeight;
 
     public FindingConnectionPointSyncState(SyncConfiguration syncConfiguration,
                                            SyncEventsHandler syncEventsHandler,
@@ -37,74 +38,83 @@ public class FindingConnectionPointSyncState extends BaseSelectedPeerSyncState {
                                            Peer selectedPeer,
                                            long peerBestBlockNumber) {
         super(syncEventsHandler, syncConfiguration, selectedPeer);
+        this.blockStore = blockStore;
         this.minNumber = blockStore.getMinNumber();
         this.peerBestBlockNumber = peerBestBlockNumber;
-        this.blockStore = blockStore;
-
-        long localMax = Math.min(blockStore.getMaxNumber(), peerBestBlockNumber);
-        if (localMax > this.minNumber) {
-            this.probingLocalTip = true;
-            this.probedHeight = localMax;
-            this.connectionPointFinder = new ConnectionPointFinder(this.minNumber, localMax);
-        } else {
-            this.probingLocalTip = false;
-            this.probedHeight = -1L;
-            this.connectionPointFinder = new ConnectionPointFinder(this.minNumber, peerBestBlockNumber);
-        }
-    }
-
-    @Override
-    public void newConnectionPointData(byte[] hash) {
-        boolean knownBlock = isKnownBlock(hash);
-        if (probingLocalTip) {
-            probingLocalTip = false;
-            if (knownBlock) {
-                syncEventsHandler.startDownloadingSkeleton(probedHeight, selectedPeer);
-                return;
-            }
-            this.resetTimeElapsed();
-            trySendRequest();
-            return;
-        }
-
-        Optional<Long> cp = connectionPointFinder.getConnectionPoint();
-        if (cp.isPresent()) {
-            if (knownBlock) {
-                syncEventsHandler.startDownloadingSkeleton(cp.get(), selectedPeer);
-            } else {
-                syncEventsHandler.onSyncIssue(selectedPeer, "Connection point not found on {}", this.getClass());
-            }
-             return;
-        }
-
-        if (knownBlock) {
-            connectionPointFinder.updateFound();
-        } else {
-            connectionPointFinder.updateNotFound();
-        }
-
-        cp = connectionPointFinder.getConnectionPoint();
-        // No need to ask for genesis hash
-        if (cp.isPresent() && cp.get() == 0L) {
-            syncEventsHandler.startDownloadingSkeleton(cp.get(), selectedPeer);
-            return;
-        }
-
-        this.resetTimeElapsed();
-        trySendRequest();
-    }
-
-    private boolean isKnownBlock(byte[] hash) {
-        return blockStore.isBlockExist(hash);
-    }
-
-    private void trySendRequest() {
-        long height = probingLocalTip ? probedHeight : connectionPointFinder.getFindingHeight();
-        syncEventsHandler.sendBlockHashRequest(selectedPeer, height);
+        this.upperBound = Math.min(blockStore.getMaxNumber(), peerBestBlockNumber);
+        this.finder = new ConnectionPointFinder(minNumber, upperBound);
     }
 
     @Override
     public void onEnter() {
-        trySendRequest();
+        if (upperBound < minNumber) {
+            noConnectionPoint();
+            return;
+        }
+        probe(upperBound);
+    }
+
+    private void probe(long height) {
+        // Peers do not serve hash requests for genesis.
+        if (height == 0) {
+            foundConnectionPoint(0);
+            return;
+        }
+        requestedHeight = height;
+        sendWhenAvailable(() -> syncEventsHandler.sendBlockHashRequest(selectedPeer, height));
+    }
+
+    @Override
+    public void newConnectionPointData(byte[] hash) {
+        if (hash == null || hash.length != Keccak256.HASH_LEN) {
+            invalidResponse();
+            return;
+        }
+        Block block = blockStore.getBlockByHash(hash);
+        if (block != null && block.getNumber() != requestedHeight) {
+            invalidResponse();
+            return;
+        }
+
+        if (requestedHeight == minNumber || finder.getConnectionPoint().isPresent()) {
+            if (block == null) {
+                noConnectionPoint();
+            } else {
+                foundConnectionPoint(requestedHeight);
+            }
+            return;
+        }
+
+        if (requestedHeight == upperBound) {
+            if (block != null) {
+                foundConnectionPoint(requestedHeight);
+                return;
+            }
+        } else if (block == null) {
+            finder.updateNotFound();
+        } else {
+            finder.updateFound();
+            if (finder.getConnectionPoint().isPresent()) {
+                foundConnectionPoint(requestedHeight);
+                return;
+            }
+        }
+        probe(finder.getFindingHeight());
+    }
+
+    private void invalidResponse() {
+        syncEventsHandler.onErrorSyncing(selectedPeer, EventType.INVALID_MESSAGE, "Invalid hash response for height {}", requestedHeight);
+    }
+
+    private void foundConnectionPoint(long height) {
+        if (height == peerBestBlockNumber) {
+            syncEventsHandler.stopSyncing();
+        } else {
+            syncEventsHandler.startDownloadingSkeleton(height, selectedPeer);
+        }
+    }
+
+    private void noConnectionPoint() {
+        syncEventsHandler.onSyncIssue(selectedPeer, "Connection point not found on {}", getClass());
     }
 }
