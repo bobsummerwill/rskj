@@ -437,10 +437,12 @@ public class SyncProcessor implements SyncEventsHandler {
         blockSyncService.setLastKnownBlockNumber(blockchain.getBestBlock().getNumber());
         peersInformation.clearOldFailedPeers();
 
+        // The wait for the expected peers was served before the round that just ended.
         setSyncState(new PeerAndModeDecidingSyncState(syncConfiguration,
                 this,
                 peersInformation,
-                blockStore));
+                blockStore,
+                syncConfiguration.getTimeoutWaitingPeers()));
     }
 
     public long getInitialBlockNumber() {

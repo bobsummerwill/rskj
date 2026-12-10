@@ -191,6 +191,41 @@ class SyncProcessorTest {
     }
 
     @Test
+    void aFinishedSyncRoundDoesNotRepeatTheWaitForExpectedPeers() {
+        BlockChainBuilder builder = new BlockChainBuilder();
+        Blockchain blockchain = builder.ofSize(0);
+        Status status = new Status(100, TestUtils.generateBytes("hash", 32), TestUtils.generateBytes("parentHash", 32),
+                blockchain.getTotalDifficulty().add(new BlockDifficulty(BigInteger.TEN)));
+        SyncConfiguration syncConfiguration = new SyncConfiguration(5, 10, 30, 5, 20, 192, 20, 10, 0, false, false, 0);
+        BlockSyncService blockSyncService = new BlockSyncService(config, new NetBlockStore(), blockchain, new BlockNodeInformation(),
+                syncConfiguration, DummyBlockValidator.VALID_RESULT_INSTANCE);
+        SimplePeer sender = new SimplePeer(new byte[]{0x01});
+        ChannelManager channelManager = mock(ChannelManager.class);
+        when(channelManager.getActivePeers()).thenReturn(Collections.singletonList(sender));
+        SyncProcessor processor = new SyncProcessor(
+                blockchain, builder.getBlockStore(), mock(ConsensusValidationMainchainView.class), blockSyncService,
+                syncConfiguration, blockFactory,
+                new ProofOfWorkRule(config).setFallbackMiningEnabled(false),
+                new SyncBlockValidatorRule(
+                        new BlockUnclesHashValidationRule(), new BlockRootValidationRule(config.getActivationConfig())
+                ),
+                DIFFICULTY_CALCULATOR, new PeersInformation(channelManager, syncConfiguration, blockchain, RskMockFactory.getPeerScoringManager()),
+                mock(Genesis.class),
+                mock(EthereumListener.class));
+        processor.processStatus(sender, status);
+        processor.onTimePassed(Duration.ofSeconds(9));
+        Assertions.assertTrue(sender.getMessages().isEmpty());
+        processor.onTimePassed(Duration.ofSeconds(1));
+        Assertions.assertEquals(1, sender.getMessages().size());
+
+        processor.stopSyncing();
+        processor.onTimePassed(Duration.ofSeconds(1));
+
+        Assertions.assertEquals(2, sender.getMessages().size());
+        Assertions.assertEquals(MessageType.BLOCK_HEADERS_REQUEST_MESSAGE, sender.getMessages().get(1).getMessageType());
+    }
+
+    @Test
     void dontSyncWithoutAdvancedPeerAfterTimeoutWaitingPeers() {
         final NetBlockStore store = new NetBlockStore();
         Blockchain blockchain = new BlockChainBuilder().ofSize(0);

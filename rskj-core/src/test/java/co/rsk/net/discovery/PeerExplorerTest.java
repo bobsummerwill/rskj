@@ -195,19 +195,23 @@ class PeerExplorerTest {
         assertEquals(DiscoveryMessageType.PING, toSenderPing.getMessageType());
         assertEquals(new InetSocketAddress(HOST_2, PORT_3), pingEvent.getAddress());
 
-        //After a pong returns from a node, when we receive a ping from that node, we only answer with a pong (no additional ping)
+        //After a pong returns from a node, when we receive a ping from that node, we answer with a pong and repeat the lookup it has not answered yet (no additional ping)
         PongPeerMessage pongResponseFromSender = PongPeerMessage.create(HOST_1, PORT_1, toSenderPing.getMessageId(), key1, NETWORK_ID1);
         DiscoveryEvent incomingPongEvent = new DiscoveryEvent(pongResponseFromSender, new InetSocketAddress(HOST_2, PORT_3));
         channel.channelRead0(ctx, incomingPongEvent);
+        DiscoveryEvent pendingLookup = sentEvents.get(2);
+        assertEquals(DiscoveryMessageType.FIND_NODE, pendingLookup.getMessage().getMessageType());
         channel.clearEvents();
         channel.channelRead0(ctx, incomingPingEvent);
         sentEvents = channel.getEventsWritten();
-        assertEquals(1, sentEvents.size());
+        assertEquals(2, sentEvents.size());
         pongEvent = sentEvents.get(0);
         toSenderPong = (PongPeerMessage) pongEvent.getMessage();
         assertEquals(DiscoveryMessageType.PONG, toSenderPong.getMessageType());
         assertEquals(new InetSocketAddress(HOST_2, PORT_3), pongEvent.getAddress());
         assertEquals(NODE_ID_2, ByteUtil.toHexString(toSenderPong.getKey().getNodeId()));
+        assertSame(pendingLookup.getMessage(), sentEvents.get(1).getMessage());
+        assertEquals(new InetSocketAddress(HOST_2, PORT_3), sentEvents.get(1).getAddress());
 
         peerExplorer.dispose();
     }
@@ -763,6 +767,97 @@ class PeerExplorerTest {
             assertEquals(1, channel.getEventsWritten().size());
             FindNodePeerMessage secondLookup = assertInstanceOf(FindNodePeerMessage.class, channel.getEventsWritten().get(0).getMessage());
             assertNotEquals(firstLookup.getMessageId(), secondLookup.getMessageId());
+        } finally {
+            explorer.dispose();
+        }
+    }
+
+    @Test
+    void aLookupSentBeforeThePeerCompletesItsEndpointProofIsRepeatedAndAnswered() {
+        ECKey localKey = ECKey.fromPrivate(Hex.decode(KEY_2));
+        ECKey remoteKey = ECKey.fromPrivate(Hex.decode(KEY_3));
+        Node local = new Node(localKey.getNodeId(), HOST_2, PORT_2);
+        Node remote = new Node(remoteKey.getNodeId(), HOST_3, PORT_3);
+        PeerExplorer explorer = new PeerExplorer(List.of(), local, new NodeDistanceTable(1, 4, local), localKey,
+                TIMEOUT, UPDATE, CLEAN, NETWORK_ID1, mock(PeerScoringManager.class), true, 2);
+        PeerExplorer remoteExplorer = new PeerExplorer(List.of(), remote, new NodeDistanceTable(1, 4, remote), remoteKey,
+                TIMEOUT, UPDATE, CLEAN, NETWORK_ID1, mock(PeerScoringManager.class), true, 2);
+        UDPTestChannel channel = new UDPTestChannel(mock(Channel.class), explorer);
+        UDPTestChannel remoteChannel = new UDPTestChannel(mock(Channel.class), remoteExplorer);
+        explorer.setUDPChannel(channel);
+        remoteExplorer.setUDPChannel(remoteChannel);
+        explorer.start(false);
+        remoteExplorer.start(false);
+        try {
+            // The remote peer does not know us yet: it answers our ping with a pong followed by its own ping.
+            PingPeerMessage ping = explorer.sendPing(remote.getAddress(), 1, null);
+            remoteExplorer.handleMessage(new DiscoveryEvent(ping, local.getAddress()));
+            assertEquals(2, remoteChannel.getEventsWritten().size());
+            DiscoveryEvent pong = remoteChannel.getEventsWritten().get(0);
+            DiscoveryEvent remotePing = remoteChannel.getEventsWritten().get(1);
+            assertEquals(DiscoveryMessageType.PONG, pong.getMessage().getMessageType());
+            assertEquals(DiscoveryMessageType.PING, remotePing.getMessage().getMessageType());
+            channel.clearEvents();
+            remoteChannel.clearEvents();
+
+            // Our lookup leaves on the pong, before the pong that lets the remote peer accept it.
+            explorer.handleMessage(new DiscoveryEvent(pong.getMessage(), remote.getAddress()));
+            explorer.handleMessage(new DiscoveryEvent(remotePing.getMessage(), remote.getAddress()));
+            assertEquals(3, channel.getEventsWritten().size());
+            DiscoveryEvent lookup = channel.getEventsWritten().get(0);
+            DiscoveryEvent localPong = channel.getEventsWritten().get(1);
+            DiscoveryEvent repeatedLookup = channel.getEventsWritten().get(2);
+            FindNodePeerMessage findNode = assertInstanceOf(FindNodePeerMessage.class, lookup.getMessage());
+            assertEquals(DiscoveryMessageType.PONG, localPong.getMessage().getMessageType());
+            assertSame(findNode, repeatedLookup.getMessage());
+            assertEquals(remote.getAddress(), repeatedLookup.getAddress());
+
+            remoteExplorer.handleMessage(new DiscoveryEvent(lookup.getMessage(), local.getAddress()));
+            assertTrue(remoteChannel.getEventsWritten().isEmpty());
+            remoteExplorer.handleMessage(new DiscoveryEvent(localPong.getMessage(), local.getAddress()));
+            remoteChannel.clearEvents();
+            remoteExplorer.handleMessage(new DiscoveryEvent(repeatedLookup.getMessage(), local.getAddress()));
+            assertEquals(1, remoteChannel.getEventsWritten().size());
+            NeighborsPeerMessage neighbors = assertInstanceOf(NeighborsPeerMessage.class, remoteChannel.getEventsWritten().get(0).getMessage());
+            assertEquals(findNode.getMessageId(), neighbors.getMessageId());
+
+            // Once the lookup is answered, a ping from the same peer is only acknowledged.
+            explorer.handleMessage(new DiscoveryEvent(neighbors, remote.getAddress()));
+            channel.clearEvents();
+            explorer.handleMessage(new DiscoveryEvent(remotePing.getMessage(), remote.getAddress()));
+            assertEquals(1, channel.getEventsWritten().size());
+            assertEquals(DiscoveryMessageType.PONG, channel.getEventsWritten().get(0).getMessage().getMessageType());
+        } finally {
+            explorer.dispose();
+            remoteExplorer.dispose();
+        }
+    }
+
+    @Test
+    void aPingFromAnotherAddressDoesNotRepeatThePendingLookup() {
+        ECKey localKey = ECKey.fromPrivate(Hex.decode(KEY_2));
+        ECKey remoteKey = ECKey.fromPrivate(Hex.decode(KEY_3));
+        Node local = new Node(localKey.getNodeId(), HOST_2, PORT_2);
+        Node remote = new Node(remoteKey.getNodeId(), HOST_3, PORT_3);
+        InetSocketAddress otherAddress = new InetSocketAddress(HOST_4, PORT_4);
+        PeerExplorer explorer = new PeerExplorer(List.of(), local, new NodeDistanceTable(1, 4, local), localKey,
+                TIMEOUT, UPDATE, CLEAN, NETWORK_ID1, mock(PeerScoringManager.class), true, 2);
+        UDPTestChannel channel = new UDPTestChannel(mock(Channel.class), explorer);
+        explorer.setUDPChannel(channel);
+        explorer.start(false);
+        try {
+            PingPeerMessage ping = explorer.sendPing(remote.getAddress(), 1, null);
+            channel.clearEvents();
+            explorer.handleMessage(pongFor(ping, remoteKey, remote.getAddress()));
+            assertEquals(1, channel.getEventsWritten().size());
+            assertEquals(DiscoveryMessageType.FIND_NODE, channel.getEventsWritten().get(0).getMessage().getMessageType());
+
+            channel.clearEvents();
+            PingPeerMessage pingFromOtherAddress = PingPeerMessage.create(HOST_4, PORT_4, UUID.randomUUID().toString(), remoteKey, NETWORK_ID1);
+            explorer.handleMessage(new DiscoveryEvent(pingFromOtherAddress, otherAddress));
+            assertEquals(1, channel.getEventsWritten().size());
+            assertEquals(DiscoveryMessageType.PONG, channel.getEventsWritten().get(0).getMessage().getMessageType());
+            assertEquals(otherAddress, channel.getEventsWritten().get(0).getAddress());
         } finally {
             explorer.dispose();
         }

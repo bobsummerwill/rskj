@@ -353,6 +353,30 @@ class PeerAndModeDecidingSyncStateTest {
     }
 
     @Test
+    void aWaitServedBeforeTheLastSyncRoundRestartsOnlyAfterLosingEveryPeer() {
+        SyncConfiguration config = new SyncConfiguration(5, 10, 30, 5, 20, 192, 20, 10, 0, false, false, 0);
+        ChannelManager channels = mock(ChannelManager.class);
+        Peer peer = new SimplePeer(new byte[]{1});
+        Blockchain blockchain = mock(Blockchain.class);
+        Block bestBlock = mock(Block.class);
+        when(blockchain.getStatus()).thenReturn(new BlockChainStatus(bestBlock, BlockDifficulty.ZERO));
+        BlockStore store = mock(BlockStore.class);
+        when(store.getBestBlock()).thenReturn(bestBlock);
+        PeersInformation peers = new PeersInformation(channels, config, blockchain, RskMockFactory.getPeerScoringManager());
+        peers.registerPeer(peer, new Status(100, new byte[32], new byte[32], BlockDifficulty.ONE));
+        SyncEventsHandler events = mock(SyncEventsHandler.class);
+        SyncState state = new PeerAndModeDecidingSyncState(config, events, peers, store, Duration.ofSeconds(10));
+
+        when(channels.getActivePeers()).thenReturn(List.of());
+        state.tick(Duration.ofSeconds(1));
+        when(channels.getActivePeers()).thenReturn(List.of(peer));
+        state.tick(Duration.ofSeconds(9));
+        verify(events, never()).startBlockForwardSyncing(any());
+        state.tick(Duration.ofSeconds(1));
+        verify(events).startBlockForwardSyncing(peer);
+    }
+
+    @Test
     void tickStartsSyncingImmediatelyWhenExpectedPeersAreAlreadyActive() {
         SyncConfiguration config = new SyncConfiguration(5, 10, 30, 5, 20, 192, 20, 10, 0, false, false, 0);
         ChannelManager channels = mock(ChannelManager.class);

@@ -244,6 +244,9 @@ public class PeerExplorer {
             this.sendPing(address, 1);
         } else {
             updateEntry(connectedNode);
+            // The peer drops FIND_NODE until our pong completes its endpoint proof, so repeat a lookup sent before that pong.
+            pendingFindNodeRequest(connectedNode, address)
+                    .ifPresent(request -> udpChannel.write(new DiscoveryEvent(request.getMessage(), address)));
         }
     }
 
@@ -389,10 +392,9 @@ public class PeerExplorer {
     @VisibleForTesting
     FindNodePeerMessage sendFindNode(Node node) {
         InetSocketAddress nodeAddress = node.getAddress();
-        for (PeerDiscoveryRequest request : pendingFindNodeRequests.values()) {
-            if (matchesFindNodeRequest(request, node, nodeAddress) && !request.hasExpired()) {
-                return (FindNodePeerMessage) request.getMessage();
-            }
+        Optional<PeerDiscoveryRequest> pendingRequest = pendingFindNodeRequest(node, nodeAddress);
+        if (pendingRequest.isPresent()) {
+            return (FindNodePeerMessage) pendingRequest.get().getMessage();
         }
         String id = UUID.randomUUID().toString();
         FindNodePeerMessage findNodePeerMessage = FindNodePeerMessage.create(this.key.getNodeId(), id, this.key, this.networkId);
@@ -544,6 +546,12 @@ public class PeerExplorer {
 
     private boolean matchesFindNodeRequest(PeerDiscoveryRequest request, Node node, InetSocketAddress nodeAddress) {
         return request.getRelatedNode().getId().equals(node.getId()) && request.getAddress().equals(nodeAddress);
+    }
+
+    private Optional<PeerDiscoveryRequest> pendingFindNodeRequest(Node node, InetSocketAddress nodeAddress) {
+        return pendingFindNodeRequests.values().stream()
+                .filter(request -> matchesFindNodeRequest(request, node, nodeAddress) && !request.hasExpired())
+                .findFirst();
     }
 
     private void addConnection(PongPeerMessage message, String ip, int port) {
