@@ -286,4 +286,38 @@ class PeerAndModeDecidingSyncStateTest {
 
         verify(syncEventsHandler).startBlockForwardSyncing(peer);
     }
+
+    @Test
+    void waitTimeoutDoesNotElapseWhileNoPeersAreConnected() {
+        SyncConfiguration syncConfiguration = new SyncConfiguration(5, 10, 30, 5, 20, 192, 20, 10, 0, false, false, 0);
+        PeersInformation peersInformation = mock(PeersInformation.class);
+        SyncEventsHandler syncEventsHandler = mock(SyncEventsHandler.class);
+        BlockStore blockStore = mock(BlockStore.class);
+        Block block = mock(Block.class);
+        when(block.getNumber()).thenReturn(0L);
+        when(blockStore.getBestBlock()).thenReturn(block);
+        SyncState syncState = new PeerAndModeDecidingSyncState(
+                syncConfiguration, syncEventsHandler, peersInformation, blockStore);
+
+        Peer peer = mock(Peer.class);
+        SyncPeerStatus syncPeerStatus = mock(SyncPeerStatus.class);
+        Status status = mock(Status.class);
+        when(status.getBestBlockNumber()).thenReturn(100L);
+        when(syncPeerStatus.getStatus()).thenReturn(status);
+        when(peersInformation.getBestPeer()).thenReturn(Optional.of(peer));
+        when(peersInformation.getPeer(peer)).thenReturn(syncPeerStatus);
+
+        // Boot time with 0 peers must not consume the peer-wait timeout
+        when(peersInformation.count()).thenReturn(0);
+        syncState.tick(Duration.ofSeconds(30));
+        verify(syncEventsHandler, never()).startBlockForwardSyncing(any());
+
+        // Once peer #1 arrives, sync must still wait the full timeoutWaitingPeers (10s)
+        when(peersInformation.count()).thenReturn(1);
+        syncState.tick(Duration.ofSeconds(9));
+        verify(syncEventsHandler, never()).startBlockForwardSyncing(any());
+
+        syncState.tick(Duration.ofSeconds(1));
+        verify(syncEventsHandler).startBlockForwardSyncing(peer);
+    }
 }

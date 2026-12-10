@@ -351,7 +351,7 @@ class RskSystemPropertiesTest {
 
         testSystemProperties = new TestSystemProperties();
 
-        assertFalse(testSystemProperties.usePeersFromLastSession());
+        assertTrue(testSystemProperties.usePeersFromLastSession());
     }
 
     @Test

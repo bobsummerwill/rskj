@@ -112,7 +112,7 @@ public class SyncPool implements InternalService {
                 } catch (Throwable t) {
                     logger.error("Unhandled exception", t);
                 }
-            }, WORKER_TIMEOUT, WORKER_TIMEOUT, TimeUnit.SECONDS
+            }, 0, WORKER_TIMEOUT, TimeUnit.SECONDS
         );
 
         if (config.waitForSync()) {

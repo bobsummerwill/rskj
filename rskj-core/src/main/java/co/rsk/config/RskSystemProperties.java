@@ -276,7 +276,7 @@ public class RskSystemProperties extends SystemProperties {
     }
 
     public boolean usePeersFromLastSession() {
-        return getBoolean(USE_PEERS_FROM_LAST_SESSION, false);
+        return getBoolean(USE_PEERS_FROM_LAST_SESSION, true);
     }
 
     public long peerDiscoveryMessageTimeOut() {

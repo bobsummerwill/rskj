@@ -56,6 +56,7 @@ public class PeerExplorer {
     private static final int MAX_NODES_PER_MSG = 20;
     private static final int MAX_NODES_TO_ASK = 24;
     private static final int MAX_NODES_TO_CHECK = 16;
+    private static final int LOW_PEER_BOOTSTRAP_THRESHOLD = 10;
     private static final int RETRIES_COUNT = 3;
 
     private final List<String> initialBootNodes;
@@ -442,6 +443,9 @@ public class PeerExplorer {
 
         logger.trace("clean - Cleaning obsolete requests");
         this.purgeRequests();
+        if (this.establishedConnections.size() < LOW_PEER_BOOTSTRAP_THRESHOLD) {
+            this.update();
+        }
     }
 
     synchronized void update() {
@@ -558,6 +562,9 @@ public class PeerExplorer {
             this.knownHosts.put(senderNode.getAddressAsString(), senderNode.getId());
             this.establishedConnections.put(senderNode.getId(), senderNode);
             logger.info("New Peer found or id changed: ip[{}] port[{}] id [{}]. Total num of peers: [{}]", ip, port, senderNode.getId(), this.establishedConnections.size());
+            if (this.udpChannel != null && this.establishedConnections.size() <= LOW_PEER_BOOTSTRAP_THRESHOLD) {
+                this.sendFindNode(senderNode);
+            }
         } else {
             this.challengeManager.startChallenge(result.getAffectedEntry().getNode(), senderNode, this);
         }

@@ -53,8 +53,12 @@ public class PeerAndModeDecidingSyncState extends BaseSyncState {
     @Override
     public void tick(Duration duration) {
         peersInformation.cleanExpired();
+        if (peersInformation.count() == 0) {
+            resetTimeElapsed();
+            return;
+        }
         timeElapsed = timeElapsed.plus(duration);
-        if (peersInformation.count() > 0 && timeElapsed.compareTo(syncConfiguration.getTimeoutWaitingPeers()) >= 0) {
+        if (timeElapsed.compareTo(syncConfiguration.getTimeoutWaitingPeers()) >= 0) {
             tryStartSyncing();
         }
     }
