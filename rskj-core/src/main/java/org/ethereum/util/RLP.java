@@ -646,12 +646,13 @@ public class RLP {
 
         // The long form stores the shortest big-endian length before the payload.
         int lengthBytes = Integer.BYTES - Integer.numberOfLeadingZeros(srcData.length) / Byte.SIZE;
-        byte[] data = new byte[1 + lengthBytes + srcData.length];
+        int prefixLength = 1 + lengthBytes;
+        byte[] data = new byte[Math.addExact(prefixLength, srcData.length)];
         data[0] = (byte) (OFFSET_LONG_ITEM + lengthBytes);
         for (int i = 0; i < lengthBytes; i++) {
             data[lengthBytes - i] = (byte) (srcData.length >>> (Byte.SIZE * i));
         }
-        System.arraycopy(srcData, 0, data, 1 + lengthBytes, srcData.length);
+        System.arraycopy(srcData, 0, data, prefixLength, srcData.length);
         return data;
     }
 
