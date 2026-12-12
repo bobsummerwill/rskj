@@ -321,7 +321,7 @@ public class PeerExplorer {
         PingPeerMessage nodeMessage = checkPendingPeerToAddress(nodeAddress);
 
         if (nodeMessage != null) {
-            logger.trace("sendPing - No ping message has been sent to address: [{}/{}], as there's pending one", nodeAddress.getHostString(), nodeAddress.getPort());
+            logger.trace("sendPing - Reusing pending ping [{}]", nodeMessage.getMessageId());
 
             return nodeMessage;
         }
