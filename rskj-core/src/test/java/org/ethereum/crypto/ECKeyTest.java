@@ -113,11 +113,13 @@ class ECKeyTest {
         byte[] encoded = compressedPubKey.clone();
         ECKey first = ECKey.fromPublicOnly(encoded);
         encoded[0] = 0x02;
-        first.getAddress()[0] ^= 1;
+        byte[] firstAddress = first.getAddress();
 
         ECKey repeated = ECKey.fromPublicOnly(compressedPubKey);
 
         assertNotSame(first, repeated);
+        assertNotSame(firstAddress, repeated.getAddress());
+        assertArrayEquals(Hex.decode(address), firstAddress);
         assertSame(first.getPubKeyPoint(), repeated.getPubKeyPoint());
         assertTrue(repeated.isPubKeyOnly());
         assertArrayEquals(pubKey, repeated.getPubKey());
