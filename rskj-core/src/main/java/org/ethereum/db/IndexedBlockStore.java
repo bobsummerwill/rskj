@@ -52,8 +52,10 @@ public class IndexedBlockStore implements BlockStore {
 
     private static final Logger logger = LoggerFactory.getLogger("general");
     private static final Profiler profiler = ProfilerFactory.getInstance();
+    private static final int BLOCK_CACHE_SIZE = 5000;
 
     private final BlockCache blockCache;
+    private final Set<Keccak256> missingBlocks = Collections.newSetFromMap(new MaxSizeHashMap<>(BLOCK_CACHE_SIZE, false));
     private final MaxSizeHashMap<Keccak256, Map<Long, List<Sibling>>> remascCache;
 
     private final BlocksIndex index;
@@ -69,7 +71,7 @@ public class IndexedBlockStore implements BlockStore {
         this.blockFactory = blockFactory;
         //TODO(lsebrie): move these maps creation outside blockstore,
         // remascCache should be an external component and not be inside blockstore
-        this.blockCache = new BlockCache(5000);
+        this.blockCache = new BlockCache(BLOCK_CACHE_SIZE);
         this.remascCache = new MaxSizeHashMap<>(50000, true);
     }
 
@@ -211,8 +213,10 @@ public class IndexedBlockStore implements BlockStore {
         blockInfo.setHash(block.getHash().getBytes());
         blockInfo.setMainChain(mainChain);
 
-        if (blocks.get(block.getHash().getBytes()) == null) {
-            blocks.put(block.getHash().getBytes(), block.getEncoded());
+        // Only this store writes block bodies. Invalidate the miss before attempting the write.
+        Keccak256 hash = block.getHash();
+        if (missingBlocks.remove(hash) || blocks.get(hash.getBytes()) == null) {
+            blocks.put(hash.getBytes(), block.getEncoded());
         }
 
         index.putBlocks(block.getNumber(), blockInfos);
@@ -259,35 +263,31 @@ public class IndexedBlockStore implements BlockStore {
 
     @Override
     public synchronized Block getBlockByHash(byte[] hash) {
-
-        Block block = getBlock(hash);
-        if (block == null) {
-            return null;
-        }
-
-        blockCache.addBlock(block);
-        remascCache.put(block.getHash(), getSiblingsFromBlock(block));
-        return block;
-    }
-
-    private synchronized Block getBlock(byte[] hash) {
         Block block = this.blockCache.getBlockByHash(hash);
 
         if (block != null) {
             return block;
         }
 
-        byte[] blockRlp = blocks.get(hash);
-        if (blockRlp == null) {
+        Keccak256 blockHash = new Keccak256(hash);
+        if (missingBlocks.contains(blockHash)) {
             return null;
         }
 
-        return blockFactory.decodeBlock(blockRlp);
+        byte[] blockRlp = blocks.get(hash);
+        if (blockRlp == null) {
+            missingBlocks.add(blockHash.copy());
+            return null;
+        }
+
+        block = blockFactory.decodeBlock(blockRlp);
+        blockCache.addBlock(block);
+        return block;
     }
 
     @Override
     public synchronized Map<Long, List<Sibling>> getSiblingsFromBlockByHash(Keccak256 hash) {
-        return this.remascCache.computeIfAbsent(hash, key -> getSiblingsFromBlock(getBlock(key.getBytes())));
+        return this.remascCache.computeIfAbsent(hash, key -> getSiblingsFromBlock(getBlockByHash(key.getBytes())));
     }
 
     @Override
