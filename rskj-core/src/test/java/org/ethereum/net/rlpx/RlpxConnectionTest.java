@@ -20,6 +20,9 @@
 package org.ethereum.net.rlpx;
 
 import com.google.common.collect.Lists;
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.ByteBufInputStream;
+import io.netty.buffer.Unpooled;
 import org.ethereum.crypto.ECKey;
 import org.ethereum.net.client.Capability;
 import org.junit.jupiter.api.BeforeEach;
@@ -29,6 +32,10 @@ import java.io.*;
 import java.security.SecureRandom;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 /**
  * Created by devrandom on 2015-04-11.
@@ -85,6 +92,63 @@ class RlpxConnectionTest {
         frame1.payload.read(payload1);
         assertArrayEquals(payload, payload1);
         assertEquals(frame.type, frame1.type);
+    }
+
+    @Test
+    void partialFrameWaitsForPaddingAndMacThenLeavesTheNextFrameIntact() throws IOException {
+        byte[] firstPayload = new byte[16];
+        byte[] secondPayload = new byte[15];
+        secondPayload[14] = 42;
+        ByteBuf wire = Unpooled.buffer();
+        try {
+            iCodec.writeFrame(new FrameCodec.Frame(3, firstPayload), wire);
+            iCodec.writeFrame(new FrameCodec.Frame(4, secondPayload), wire);
+            int end = wire.writerIndex();
+
+            wire.writerIndex(31);
+            assertNull(rCodec.readFrames(wire));
+            assertEquals(0, wire.readerIndex());
+
+            // One type byte and 16 payload bytes require a 32-byte padded body and a 16-byte MAC.
+            wire.writerIndex(49);
+            assertNull(rCodec.readFrames(wire));
+            assertEquals(32, wire.readerIndex());
+
+            wire.writerIndex(79);
+            ByteBufInputStream partial = spy(new ByteBufInputStream(wire));
+            assertNull(rCodec.readFrames(partial));
+            verify(partial, never()).readFully(any(byte[].class));
+            assertEquals(32, wire.readerIndex());
+
+            wire.writerIndex(end);
+            FrameCodec.Frame first = rCodec.readFrames(wire).get(0);
+            assertEquals(3, first.getType());
+            assertArrayEquals(firstPayload, first.getStream().readAllBytes());
+            assertEquals(80, wire.readerIndex());
+
+            FrameCodec.Frame second = rCodec.readFrames(wire).get(0);
+            assertEquals(4, second.getType());
+            assertArrayEquals(secondPayload, second.getStream().readAllBytes());
+            assertFalse(wire.isReadable());
+        } finally {
+            wire.release();
+        }
+    }
+
+    @Test
+    void splitFrameWithIncorrectFinalMacByteIsRejected() throws IOException {
+        ByteBuf wire = Unpooled.buffer();
+        try {
+            iCodec.writeFrame(new FrameCodec.Frame(3, new byte[] {1, 2}), wire);
+            int lastByte = wire.writerIndex() - 1;
+            int corruptedByte = wire.getByte(lastByte) ^ 1;
+            wire.writerIndex(lastByte);
+            assertNull(rCodec.readFrames(wire));
+            wire.writeByte(corruptedByte);
+            assertThrows(IOException.class, () -> rCodec.readFrames(wire));
+        } finally {
+            wire.release();
+        }
     }
 
     @Test

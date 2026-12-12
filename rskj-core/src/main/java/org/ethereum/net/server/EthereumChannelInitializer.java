@@ -22,9 +22,9 @@ package org.ethereum.net.server;
 import co.rsk.config.RskSystemProperties;
 import co.rsk.net.eth.RskWireProtocol;
 import co.rsk.scoring.PeerScoringManager;
+import io.netty.channel.AdaptiveRecvByteBufAllocator;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
-import io.netty.channel.FixedRecvByteBufAllocator;
 import io.netty.channel.socket.SocketChannelConfig;
 import io.netty.channel.socket.nio.NioSocketChannel;
 import io.netty.handler.timeout.ReadTimeoutHandler;
@@ -47,6 +47,9 @@ import java.util.concurrent.TimeUnit;
 public class EthereumChannelInitializer extends ChannelInitializer<NioSocketChannel> {
 
     private static final Logger logger = LoggerFactory.getLogger("net");
+    private static final int MIN_READ_BYTES = 1024;
+    private static final int INITIAL_READ_BYTES = 64 * 1024;
+    private static final int RECEIVE_BUFFER_BYTES = 16 * 1024 * 1024;
 
     private final String remoteId;
     private final RskSystemProperties config;
@@ -124,10 +127,10 @@ public class EthereumChannelInitializer extends ChannelInitializer<NioSocketChan
 
             channelManager.add(channel);
 
-            // limit the size of receiving buffer to 1024
             SocketChannelConfig channelConfig = ch.config();
-            channelConfig.setRecvByteBufAllocator(new FixedRecvByteBufAllocator(16_777_216));
-            channelConfig.setOption(ChannelOption.SO_RCVBUF, 16_777_216);
+            channelConfig.setRecvByteBufAllocator(new AdaptiveRecvByteBufAllocator(
+                    MIN_READ_BYTES, INITIAL_READ_BYTES, RECEIVE_BUFFER_BYTES));
+            channelConfig.setOption(ChannelOption.SO_RCVBUF, RECEIVE_BUFFER_BYTES);
             channelConfig.setOption(ChannelOption.SO_BACKLOG, 1024);
 
             // be aware of channel closing
