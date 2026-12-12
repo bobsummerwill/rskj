@@ -638,34 +638,21 @@ public class RLP {
         } else if (srcData.length == 1 && (srcData[0] & 0xFF) < OFFSET_SHORT_ITEM) {
             return srcData;
         } else if (srcData.length < SIZE_THRESHOLD) {
-            // length = 8X
-            byte length = (byte) (OFFSET_SHORT_ITEM + srcData.length);
-            byte[] data = Arrays.copyOf(srcData, srcData.length + 1);
-            System.arraycopy(data, 0, data, 1, srcData.length);
-            data[0] = length;
-
-            return data;
-        } else {
-            // length of length = BX
-            // prefix = [BX, [length]]
-            int tmpLength = srcData.length;
-            byte byteNum = 0;
-            while (tmpLength != 0) {
-                ++byteNum;
-                tmpLength = tmpLength >> 8;
-            }
-            byte[] lenBytes = new byte[byteNum];
-            for (int i = 0; i < byteNum; ++i) {
-                lenBytes[byteNum - 1 - i] = (byte) ((srcData.length >> (8 * i)) & 0xFF);
-            }
-            // first byte = F7 + bytes.length
-            byte[] data = Arrays.copyOf(srcData, srcData.length + 1 + byteNum);
-            System.arraycopy(data, 0, data, 1 + byteNum, srcData.length);
-            data[0] = (byte) (OFFSET_LONG_ITEM + byteNum);
-            System.arraycopy(lenBytes, 0, data, 1, lenBytes.length);
-
+            byte[] data = new byte[1 + srcData.length];
+            data[0] = (byte) (OFFSET_SHORT_ITEM + srcData.length);
+            System.arraycopy(srcData, 0, data, 1, srcData.length);
             return data;
         }
+
+        // The long form stores the shortest big-endian length before the payload.
+        int lengthBytes = Integer.BYTES - Integer.numberOfLeadingZeros(srcData.length) / Byte.SIZE;
+        byte[] data = new byte[1 + lengthBytes + srcData.length];
+        data[0] = (byte) (OFFSET_LONG_ITEM + lengthBytes);
+        for (int i = 0; i < lengthBytes; i++) {
+            data[lengthBytes - i] = (byte) (srcData.length >>> (Byte.SIZE * i));
+        }
+        System.arraycopy(srcData, 0, data, 1 + lengthBytes, srcData.length);
+        return data;
     }
 
     public static byte[] encodeListHeader(int size) {
