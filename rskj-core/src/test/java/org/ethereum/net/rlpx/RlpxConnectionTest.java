@@ -115,9 +115,11 @@ class RlpxConnectionTest {
             assertEquals(32, wire.readerIndex());
 
             wire.writerIndex(79);
-            ByteBufInputStream partial = spy(new ByteBufInputStream(wire));
-            assertNull(rCodec.readFrames(partial));
-            verify(partial, never()).readFully(any(byte[].class));
+            try (ByteBufInputStream input = new ByteBufInputStream(wire)) {
+                ByteBufInputStream partial = spy(input);
+                assertNull(rCodec.readFrames(partial));
+                verify(partial, never()).readFully(any(byte[].class));
+            }
             assertEquals(32, wire.readerIndex());
 
             wire.writerIndex(end);
