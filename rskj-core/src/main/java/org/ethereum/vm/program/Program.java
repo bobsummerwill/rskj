@@ -77,6 +77,7 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 import static co.rsk.util.ListArrayUtil.getLength;
 import static co.rsk.util.ListArrayUtil.isEmpty;
@@ -104,6 +105,10 @@ public class Program {
     private static final int MAX_STACKSIZE = 1024;
     private static final String CALL_PRECOMPILED_CAUSE = "call pre-compiled";
 
+    private static final int MIN_CACHED_CODE_BYTES = 64;
+    // At most 127 contract snapshots and their bitmaps, about 3.4 MiB at the maximum contract size.
+    private static final AtomicReferenceArray<CachedJumpDests> jumpDestCache = new AtomicReferenceArray<>(127);
+
     private final ActivationConfig.ForBlock activations;
     private final Transaction transaction;
 
@@ -129,7 +134,7 @@ public class Program {
     private byte exeVersion; // currently limited to 0..127
     private byte scriptVersion; // currently limited to 0..127
     private int startAddr;
-    private BitSet jumpdestSet;
+    private final BitSet jumpdestSet;
 
     private final VmConfig config;
     private final PrecompiledContracts precompiledContracts;
@@ -184,7 +189,7 @@ public class Program {
         this.storage = setupProgramListener(new Storage(programInvoke));
         this.deletedAccountsInBlock = new HashSet<>(deletedAccounts);
         this.signatureCache = signatureCache;
-        precompile();
+        this.jumpdestSet = precompile();
         traceListener = new ProgramTraceListener(config);
     }
 
@@ -1398,36 +1403,45 @@ public class Program {
         return ret;
     }
 
-    private void precompile() {
-        int i = 0;
-        exeVersion = 0;
-        scriptVersion = 0;
-        startAddr = 0;
-        pc = 0;
-        i = processAndSkipCodeHeader(i);
-        computeJumpDests(i);
-    }
+    private record CachedJumpDests(byte[] code, int start, BitSet destinations) {}
 
-    private void computeJumpDests(int start) {
-        if (jumpdestSet == null) {
-            jumpdestSet = new BitSet(ops.length);
+    private BitSet precompile() {
+        int start = processAndSkipCodeHeader(0);
+        if (ops.length < MIN_CACHED_CODE_BYTES || ops.length > Constants.getMaxContractSize()) {
+            return computeJumpDests(ops, start);
         }
 
-        for (int i = start; i < ops.length; ++i) {
-            OpCode op = OpCode.code(ops[i]);
+        // Length selects a candidate only. The scan depends on the exact bytecode and header offset.
+        int slot = ops.length % jumpDestCache.length();
+        CachedJumpDests cached = jumpDestCache.get(slot);
+        if (cached != null && cached.start() == start && Arrays.equals(cached.code(), ops)) {
+            return cached.destinations();
+        }
+
+        byte[] snapshot = ops.clone();
+        BitSet destinations = computeJumpDests(snapshot, start);
+        jumpDestCache.set(slot, new CachedJumpDests(snapshot, start, destinations));
+        return destinations;
+    }
+
+    private static BitSet computeJumpDests(byte[] code, int start) {
+        BitSet destinations = new BitSet(code.length);
+        for (int i = start; i < code.length; ++i) {
+            OpCode op = OpCode.code(code[i]);
 
             if (op == null) {
                 continue;
             }
 
             if (op == OpCode.JUMPDEST) {
-                jumpdestSet.set(i);
+                destinations.set(i);
             }
 
             if (op.asInt() >= OpCode.PUSH1.asInt() && op.asInt() <= OpCode.PUSH32.asInt()) {
                 i += op.asInt() - OpCode.PUSH1.asInt() + 1;
             }
         }
+        return destinations;
     }
 
     public DataWord getReturnDataBufferSize() {
@@ -1844,6 +1858,6 @@ public class Program {
 
     @VisibleForTesting
     public BitSet getJumpdestSet() {
-        return this.jumpdestSet;
+        return this.jumpdestSet.copy();
     }
 }

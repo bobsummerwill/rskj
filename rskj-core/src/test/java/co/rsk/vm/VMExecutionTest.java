@@ -39,6 +39,7 @@ import org.junit.jupiter.api.Test;
 
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadMXBean;
+import java.util.Arrays;
 import java.util.HashSet;
 
 import static org.ethereum.config.blockchain.upgrades.ConsensusRule.*;
@@ -602,6 +603,42 @@ class VMExecutionTest {
         } catch (Program.BadJumpDestinationException ex) {
             Assertions.assertEquals("Operation with pc isn't 'JUMPDEST': PC[255], tx[<null>]", ex.getMessage());
         }
+    }
+
+    @Test
+    void repeatedBytecodeKeepsHeaderAndPushDataOutOfJumpDestinations() {
+        ActivationConfig.ForBlock activations = mock(ActivationConfig.ForBlock.class);
+        byte[] code = Arrays.copyOf(new byte[]{(byte) 0xfc, 2, 3, 1, 0x5b, 0x60, 0x5b, 0x5b}, 64);
+        code[62] = 0x7f; // Truncated PUSH32
+        code[63] = 0x5b;
+        Program first = executeCodeWithActivationConfig(code, 0, activations);
+        first.getJumpdestSet().set(6);
+
+        Program repeated = executeCodeWithActivationConfig(code.clone(), 0, activations);
+
+        assertEquals(2, repeated.getExeVersion());
+        assertEquals(3, repeated.getScriptVersion());
+        assertEquals(5, repeated.getPC());
+        assertEquals(5, repeated.getStartAddr());
+        assertEquals(7, repeated.verifyJumpDest(DataWord.valueOf(7)));
+        Assertions.assertThrows(Program.BadJumpDestinationException.class, () -> first.verifyJumpDest(DataWord.valueOf(6)));
+        Assertions.assertThrows(Program.BadJumpDestinationException.class, () -> repeated.verifyJumpDest(DataWord.valueOf(4)));
+        Assertions.assertThrows(Program.BadJumpDestinationException.class, () -> repeated.verifyJumpDest(DataWord.valueOf(6)));
+        Assertions.assertThrows(Program.BadJumpDestinationException.class, () -> repeated.verifyJumpDest(DataWord.valueOf(63)));
+    }
+
+    @Test
+    void sameLengthCodeWithChangedPushMustRescanJumpDestinations() {
+        ActivationConfig.ForBlock activations = mock(ActivationConfig.ForBlock.class);
+        byte[] code = new byte[64];
+        code[20] = 0x5b;
+        Program first = executeCodeWithActivationConfig(code, 0, activations);
+        assertEquals(20, first.verifyJumpDest(DataWord.valueOf(20)));
+
+        code[19] = 0x60; // PUSH1 consumes the previous JUMPDEST
+        Program changed = executeCodeWithActivationConfig(code, 0, activations);
+
+        Assertions.assertThrows(Program.BadJumpDestinationException.class, () -> changed.verifyJumpDest(DataWord.valueOf(20)));
     }
 
     @Test
