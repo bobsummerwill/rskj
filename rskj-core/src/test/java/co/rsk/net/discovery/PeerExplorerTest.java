@@ -82,6 +82,26 @@ class PeerExplorerTest {
     private static final int NETWORK_ID2 = 2;
 
     @Test
+    void sendPingShouldReusePendingRequestWithoutReverseDns() {
+        Node local = new Node(Hex.decode(NODE_ID_2), HOST_2, PORT_2);
+        NodeDistanceTable table = new NodeDistanceTable(KademliaOptions.BINS, KademliaOptions.BUCKET_SIZE, local);
+        PeerExplorer explorer = new PeerExplorer(List.of(), local, table, ECKey.fromPrivate(Hex.decode(KEY_2)),
+                TIMEOUT, UPDATE, CLEAN, NETWORK_ID1, mock(PeerScoringManager.class), true, -1);
+        UDPChannel channel = mock(UDPChannel.class);
+        explorer.setUDPChannel(channel);
+        InetSocketAddress remote = mock(InetSocketAddress.class);
+        when(remote.getHostString()).thenReturn(HOST_3);
+        when(remote.getPort()).thenReturn(PORT_3);
+
+        PingPeerMessage ping = explorer.sendPing(remote, 1, null);
+        PingPeerMessage pending = explorer.sendPing(remote, 2, null);
+
+        assertSame(ping, pending);
+        verify(remote, never()).getHostName();
+        verify(channel).write(argThat(event -> event.getAddress() == remote && event.getMessage() == ping));
+    }
+
+    @Test
     void sendInitialMessageToNodesNoNodes() {
         Node node = new Node(new ECKey().getNodeId(), HOST_2, PORT_2);
         NodeDistanceTable distanceTable = new NodeDistanceTable(KademliaOptions.BINS, KademliaOptions.BUCKET_SIZE, node);
