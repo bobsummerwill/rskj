@@ -1427,18 +1427,11 @@ public class Program {
     private static BitSet computeJumpDests(byte[] code, int start) {
         BitSet destinations = new BitSet(code.length);
         for (int i = start; i < code.length; ++i) {
-            OpCode op = OpCode.code(code[i]);
-
-            if (op == null) {
-                continue;
-            }
-
-            if (op == OpCode.JUMPDEST) {
+            int opcode = code[i] & 0xff;
+            if (opcode >= OpCode.PUSH1.asInt() && opcode <= OpCode.PUSH32.asInt()) {
+                i += opcode - OpCode.PUSH1.asInt() + 1;
+            } else if (opcode == OpCode.JUMPDEST.asInt()) {
                 destinations.set(i);
-            }
-
-            if (op.asInt() >= OpCode.PUSH1.asInt() && op.asInt() <= OpCode.PUSH32.asInt()) {
-                i += op.asInt() - OpCode.PUSH1.asInt() + 1;
             }
         }
         return destinations;

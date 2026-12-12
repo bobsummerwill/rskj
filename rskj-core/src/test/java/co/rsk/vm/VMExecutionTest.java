@@ -606,6 +606,23 @@ class VMExecutionTest {
     }
 
     @Test
+    void jumpScanSkipsOnlyPushPayloads() {
+        byte[] code = new byte[38];
+        Arrays.fill(code, (byte) 0x5b);
+        code[0] = 0x5f; // PUSH0
+        code[2] = (byte) 0xfe;
+        code[4] = 0x7f; // PUSH32
+
+        Program program = executeCodeWithActivationConfig(code, 0, mock(ActivationConfig.ForBlock.class));
+
+        assertEquals(1, program.verifyJumpDest(DataWord.valueOf(1)));
+        assertEquals(3, program.verifyJumpDest(DataWord.valueOf(3)));
+        Assertions.assertThrows(Program.BadJumpDestinationException.class, () -> program.verifyJumpDest(DataWord.valueOf(5)));
+        Assertions.assertThrows(Program.BadJumpDestinationException.class, () -> program.verifyJumpDest(DataWord.valueOf(36)));
+        assertEquals(37, program.verifyJumpDest(DataWord.valueOf(37)));
+    }
+
+    @Test
     void repeatedBytecodeKeepsHeaderAndPushDataOutOfJumpDestinations() {
         ActivationConfig.ForBlock activations = mock(ActivationConfig.ForBlock.class);
         byte[] code = Arrays.copyOf(new byte[]{(byte) 0xfc, 2, 3, 1, 0x5b, 0x60, 0x5b, 0x5b}, 64);
