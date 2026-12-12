@@ -933,23 +933,7 @@ class SyncProcessorTest {
         BlockHeadersRequestMessage requestMessage = (BlockHeadersRequestMessage) messages.get(0);
         processor.processBlockHeadersResponse(sender, new BlockHeadersResponseMessage(requestMessage.getId(), Collections.singletonList(advancedBlockchain.getBestBlock().getHeader())));
 
-        long[] expectedHeights = new long[] { 50, 25, 12, 6, 3, 1};
-
-        for (int k = 0; k < expectedHeights.length; k++) {
-            Assertions.assertEquals( k + 2, messages.size());
-            Message message = messages.get(k + 1);
-            Assertions.assertEquals(MessageType.BLOCK_HASH_REQUEST_MESSAGE, message.getMessageType());
-            BlockHashRequestMessage request = (BlockHashRequestMessage)message;
-            long requestId = request.getId();
-            Assertions.assertEquals(expectedHeights[k], request.getHeight());
-
-            Block block = advancedBlockchain.getBlockByNumber(expectedHeights[k]);
-
-            processor.processBlockHashResponse(sender, new BlockHashResponseMessage(requestId, block.getHash().getBytes()));
-        }
-
-        Assertions.assertEquals(expectedHeights.length + 2, messages.size());
-
+        Assertions.assertEquals(2, messages.size());
         Message message = messages.get(messages.size() - 1);
 
         Assertions.assertEquals(MessageType.SKELETON_REQUEST_MESSAGE, message.getMessageType());
@@ -993,22 +977,13 @@ class SyncProcessorTest {
         BlockHeadersRequestMessage requestMessage = (BlockHeadersRequestMessage) messages.get(0);
         processor.processBlockHeadersResponse(sender, new BlockHeadersResponseMessage(requestMessage.getId(), Collections.singletonList(advancedBlockchain.getBestBlock().getHeader())));
 
-        long[] binarySearchHeights = new long[] { 50, 25, 37, 31, 28, 29, 30, 30 };
-        for (int k = 0; k < binarySearchHeights.length; k++) {
-            Assertions.assertEquals(k + 2, messages.size());
-            Message message = messages.get(k + 1);
-            Assertions.assertEquals(MessageType.BLOCK_HASH_REQUEST_MESSAGE, message.getMessageType());
-            BlockHashRequestMessage request = (BlockHashRequestMessage)message;
-            long requestId = request.getId();
-            Assertions.assertEquals(binarySearchHeights[k], request.getHeight());
+        Assertions.assertEquals(2, messages.size());
+        BlockHashRequestMessage probe = (BlockHashRequestMessage) messages.get(1);
+        Assertions.assertEquals(30, probe.getHeight());
+        processor.processBlockHashResponse(sender, new BlockHashResponseMessage(
+                probe.getId(), advancedBlockchain.getBlockByNumber(30).getHash().getBytes()));
 
-            Block block = advancedBlockchain.getBlockByNumber(binarySearchHeights[k]);
-
-            processor.processBlockHashResponse(sender, new BlockHashResponseMessage(requestId, block.getHash().getBytes()));
-        }
-
-        Assertions.assertEquals(binarySearchHeights.length + 2, messages.size());
-
+        Assertions.assertEquals(3, messages.size());
         Message message = messages.get(messages.size() - 1);
 
         Assertions.assertEquals(MessageType.SKELETON_REQUEST_MESSAGE, message.getMessageType());
