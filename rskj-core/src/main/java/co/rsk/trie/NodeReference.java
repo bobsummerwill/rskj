@@ -152,10 +152,13 @@ public class NodeReference {
         return lazyNode != null;
     }
 
-    // This method should only be called from save()
     public int serializedLength() {
+        return serializedLength(isEmbeddable());
+    }
+
+    int serializedLength(boolean embedded) {
         if (!isEmpty()) {
-            if (isEmbeddable()) {
+            if (embedded) {
                 return lazyNode.getMessageLength() + 1;
             }
 
@@ -166,8 +169,12 @@ public class NodeReference {
     }
 
     public void serializeInto(ByteBuffer buffer) {
+        serializeInto(buffer, isEmbeddable());
+    }
+
+    void serializeInto(ByteBuffer buffer, boolean embedded) {
         if (!isEmpty()) {
-            if (isEmbeddable()) {
+            if (embedded) {
                 byte[] serialized = getSerialized();
                 buffer.put(new Uint8(serialized.length).encode());
                 buffer.put(serialized);
@@ -181,9 +188,6 @@ public class NodeReference {
 
     /**
      * @return the tree size in bytes as specified in RSKIP107 plus the actual serialized size
-     *
-     * This method will EXPAND internal encoding caches without removing them afterwards.
-     * Do not use.
      */
     public long referenceSize() {
         return getNode().map(this::nodeSize).orElse(0L);

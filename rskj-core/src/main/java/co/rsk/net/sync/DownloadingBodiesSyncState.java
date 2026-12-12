@@ -66,6 +66,12 @@ public class DownloadingBodiesSyncState extends BaseSyncState {
 
     // chunks divided by segments
     private final List<Deque<Integer>> chunksBySegment;
+    private final Map<Integer, Integer> segmentByChunk;
+
+    // chain-order import queue and out-of-order validated bodies awaiting earlier blocks
+    private final Deque<OrderedHeader> importQueue;
+    private final Set<Keccak256> queuedHashes;
+    private final Map<Keccak256, DownloadedBody> readyBodies;
 
     // peers that can be used to download blocks
     private final List<Peer> suitablePeers;
@@ -96,12 +102,17 @@ public class DownloadingBodiesSyncState extends BaseSyncState {
         this.skeletons = skeletons;
         this.segmentByNode = new HashMap<>();
         this.chunksBySegment = new ArrayList<>();
+        this.segmentByChunk = new HashMap<>();
+        this.importQueue = new ArrayDeque<>();
+        this.queuedHashes = new HashSet<>();
+        this.readyBodies = new HashMap<>();
         this.chunksBeingDownloaded = new HashMap<>();
         this.segmentsBeingDownloaded = new HashMap<>();
         this.timeElapsedByPeer = new HashMap<>();
         this.messagesByPeers = new HashMap<>();
 
         initializeSegments();
+        initializeImportQueue();
         this.suitablePeers = new ArrayList<>(segmentByNode.keySet());
     }
 
@@ -137,21 +148,61 @@ public class DownloadingBodiesSyncState extends BaseSyncState {
             return;
         }
 
+        // The body request succeeded; clear this peer's in-flight slot before importing or reassigning.
+        clearInFlightRequest(peer);
+
         // handle block
         // this is a controled place where we ask for blocks, we never should look for missing hashes
-        if (blockSyncService.processBlock(block, peer, true).isInvalidBlock()){
-            handleInvalidBlock(peer, header);
-            return;
+        Keccak256 blockHash = header.getHash();
+        if (!queuedHashes.contains(blockHash)) {
+            if (blockSyncService.processBlock(block, peer, true).isInvalidBlock()) {
+                handleUnqueuedInvalidBlock(peer, header);
+                return;
+            }
+        } else {
+            readyBodies.put(blockHash, new DownloadedBody(block, peer));
+            if (!drainReadyBodies()) {
+                return;
+            }
         }
+
         // updates peer downloading information
-        tryRequestNextBody(peer);
+        startDownloading(getInactivePeers());
         // check if this was the last block to download
         verifyDownloadIsFinished();
+    }
+
+    private boolean drainReadyBodies() {
+        while (!importQueue.isEmpty()) {
+            OrderedHeader next = importQueue.peekFirst();
+            Keccak256 nextHash = next.header().getHash();
+            if (isBlockKnown(nextHash)) {
+                importQueue.removeFirst();
+                queuedHashes.remove(nextHash);
+                readyBodies.remove(nextHash);
+                continue;
+            }
+
+            DownloadedBody downloaded = readyBodies.remove(nextHash);
+            if (downloaded == null) {
+                return true;
+            }
+
+            // Deliver blocks in chain order so INVALID_BLOCK always attributes to the actual sender.
+            if (blockSyncService.processBlock(downloaded.block(), downloaded.peer(), true).isInvalidBlock()) {
+                return handleInvalidBlock(downloaded.peer(), next);
+            }
+
+            importQueue.removeFirst();
+            queuedHashes.remove(nextHash);
+        }
+        return true;
     }
 
     private void verifyDownloadIsFinished() {
         // all headers have been requested and there is not any chunk still in process
         if (chunksBeingDownloaded.isEmpty() &&
+                readyBodies.isEmpty() &&
                 pendingHeaders.stream().allMatch(Collection::isEmpty)) {
             // Finished syncing
             logger.info("Completed syncing phase");
@@ -161,23 +212,60 @@ public class DownloadingBodiesSyncState extends BaseSyncState {
     }
 
     private void tryRequestNextBody(Peer peer) {
-        updateHeadersAndChunks(peer, chunksBeingDownloaded.get(peer))
-                .ifPresent(blockHeader -> tryRequestBody(peer, blockHeader));
+        Optional<BlockHeader> next = tryFindBlockHeader(peer);
+        if (next.isPresent()) {
+            tryRequestBody(peer, next.get());
+        } else {
+            clearInFlightRequest(peer);
+        }
     }
 
-    private void handleInvalidBlock(Peer peer, BlockHeader header) {
+    private void clearInFlightRequest(Peer peer) {
+        chunksBeingDownloaded.remove(peer);
+        segmentsBeingDownloaded.remove(peer);
+        messagesByPeers.remove(peer);
+        timeElapsedByPeer.remove(peer);
+    }
+
+    private boolean handleInvalidBlock(Peer peer, OrderedHeader orderedHeader) {
+        BlockHeader header = orderedHeader.header();
         peersInformation.reportEventToPeerScoring(
                 peer, EventType.INVALID_BLOCK,
                 "Invalid block received on {}, no {}, hash {}",
                 this.getClass(), header.getNumber(), header.getPrintableHash());
 
         clearPeerInfo(peer);
-        if (suitablePeers.isEmpty()){
+        if (suitablePeers.isEmpty()) {
+            syncEventsHandler.stopSyncing();
+            return false;
+        }
+
+        Long inFlightMessageId = messagesByPeers.remove(peer);
+        if (inFlightMessageId != null) {
+            PendingBodyResponse pending = pendingBodyResponses.remove(inFlightMessageId);
+            if (pending != null) {
+                resetChunkAndHeader(peer, pending.header);
+            } else {
+                chunksBeingDownloaded.remove(peer);
+                segmentsBeingDownloaded.remove(peer);
+            }
+        }
+
+        requeueHeader(orderedHeader.chunkNumber(), orderedHeader.segmentNumber(), header);
+        return true;
+    }
+
+    private void handleUnqueuedInvalidBlock(Peer peer, BlockHeader header) {
+        peersInformation.reportEventToPeerScoring(
+                peer, EventType.INVALID_BLOCK,
+                "Invalid block received on {}, no {}, hash {}",
+                this.getClass(), header.getNumber(), header.getPrintableHash());
+
+        clearPeerInfo(peer);
+        if (suitablePeers.isEmpty()) {
             syncEventsHandler.stopSyncing();
             return;
         }
-        messagesByPeers.remove(peer);
-        resetChunkAndHeader(peer, header);
         startDownloading(getInactivePeers());
     }
 
@@ -216,9 +304,16 @@ public class DownloadingBodiesSyncState extends BaseSyncState {
 
     private void resetChunkAndHeader(Peer peer, BlockHeader header) {
         int chunkNumber = chunksBeingDownloaded.remove(peer);
-        pendingHeaders.get(chunkNumber).addLast(header);
         int segmentNumber = segmentsBeingDownloaded.remove(peer);
-        chunksBySegment.get(segmentNumber).push(chunkNumber);
+        requeueHeader(chunkNumber, segmentNumber, header);
+    }
+
+    private void requeueHeader(int chunkNumber, int segmentNumber, BlockHeader header) {
+        Deque<BlockHeader> headers = pendingHeaders.get(chunkNumber);
+        if (headers.isEmpty()) {
+            chunksBySegment.get(segmentNumber).addLast(chunkNumber);
+        }
+        headers.addFirst(header);
     }
 
     private void clearPeerInfo(Peer peer) {
@@ -226,48 +321,21 @@ public class DownloadingBodiesSyncState extends BaseSyncState {
         timeElapsedByPeer.remove(peer);
     }
 
-    private Optional<BlockHeader> updateHeadersAndChunks(Peer peer, Integer currentChunk) {
-        Deque<BlockHeader> headers = pendingHeaders.get(currentChunk);
-        BlockHeader header = headers.poll();
-        while (header != null) {
-            // we double check if the header was not downloaded or obtained by another way
-            if (!isKnownBlock(header.getHash())) {
-                return Optional.of(header);
-            }
-            header = headers.poll();
-        }
-
-        Optional<BlockHeader> blockHeader = tryFindBlockHeader(peer);
-        if (!blockHeader.isPresent()){
-            chunksBeingDownloaded.remove(peer);
-            segmentsBeingDownloaded.remove(peer);
-            messagesByPeers.remove(peer);
-        }
-
-        return blockHeader;
-    }
-
-    private boolean isKnownBlock(Keccak256 hash) {
-        return blockchain.getBlockByHash(hash.getBytes()) != null;
-    }
-
     private Optional<BlockHeader> tryFindBlockHeader(Peer peer) {
-        // we start from the last chunk that can be downloaded
-        for (int segmentNumber = segmentByNode.get(peer); segmentNumber >= 0; segmentNumber--){
-            Deque<Integer> chunks = chunksBySegment.get(segmentNumber);
-            // if the segment stack is empty then continue to next segment
-            if (!chunks.isEmpty()) {
-                int chunkNumber = chunks.pollLast();
-                Deque<BlockHeader> headers = pendingHeaders.get(chunkNumber);
-                BlockHeader header = headers.poll();
-                while (header != null) {
-                    // we double check if the header was not downloaded or obtained by another way
-                    if (!isBlockKnown(header.getHash())) {
-                        chunksBeingDownloaded.put(peer, chunkNumber);
-                        segmentsBeingDownloaded.put(peer, segmentNumber);
-                        return Optional.of(header);
-                    }
-                    header = headers.poll();
+        // Share the earliest eligible chunk so peers request adjacent bodies, even on a short final chunk.
+        for (int segment = 0; segment <= segmentByNode.get(peer); segment++) {
+            Deque<Integer> chunks = chunksBySegment.get(segment);
+            while (!chunks.isEmpty()) {
+                int chunk = chunks.getLast();
+                Deque<BlockHeader> headers = pendingHeaders.get(chunk);
+                BlockHeader header = headers.removeFirst();
+                if (headers.isEmpty()) {
+                    chunks.removeLast();
+                }
+                if (!isBlockKnown(header.getHash())) {
+                    chunksBeingDownloaded.put(peer, chunk);
+                    segmentsBeingDownloaded.put(peer, segment);
+                    return Optional.of(header);
                 }
             }
         }
@@ -284,7 +352,7 @@ public class DownloadingBodiesSyncState extends BaseSyncState {
     }
 
     private void startDownloading(List<Peer> peers) {
-        peers.forEach(p -> tryFindBlockHeader(p).ifPresent(header -> tryRequestBody(p, header)));
+        peers.forEach(this::tryRequestNextBody);
     }
 
     @Override
@@ -376,7 +444,18 @@ public class DownloadingBodiesSyncState extends BaseSyncState {
 
     private void insertSegment(Deque<Integer> segmentChunks, List<Peer> nodes, Integer segmentNumber) {
         chunksBySegment.add(segmentChunks);
+        segmentChunks.forEach(chunk -> segmentByChunk.put(chunk, segmentNumber));
         nodes.forEach(peer -> segmentByNode.put(peer, segmentNumber));
+    }
+
+    private void initializeImportQueue() {
+        for (int chunk = 0; chunk < pendingHeaders.size(); chunk++) {
+            int segment = segmentByChunk.get(chunk);
+            for (BlockHeader header : pendingHeaders.get(chunk)) {
+                importQueue.addLast(new OrderedHeader(header, chunk, segment));
+                queuedHashes.add(header.getHash());
+            }
+        }
     }
 
     private void tryRequestBody(Peer peer, BlockHeader header){
@@ -395,6 +474,10 @@ public class DownloadingBodiesSyncState extends BaseSyncState {
     public void expectBodyResponseFor(long requestId, NodeID nodeID, BlockHeader header) {
         pendingBodyResponses.put(requestId, new PendingBodyResponse(nodeID, header));
     }
+
+    private record OrderedHeader(BlockHeader header, int chunkNumber, int segmentNumber) { }
+
+    private record DownloadedBody(Block block, Peer peer) { }
 
     @VisibleForTesting
     protected static class PendingBodyResponse {

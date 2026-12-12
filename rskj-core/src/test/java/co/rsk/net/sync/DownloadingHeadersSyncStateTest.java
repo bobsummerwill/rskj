@@ -19,6 +19,7 @@
 package co.rsk.net.sync;
 
 import co.rsk.core.bc.ConsensusValidationMainchainView;
+import co.rsk.crypto.Keccak256;
 import co.rsk.net.Peer;
 import co.rsk.scoring.EventType;
 import co.rsk.validators.BlockHeaderValidationRule;
@@ -36,6 +37,39 @@ import java.util.*;
 import static org.mockito.Mockito.*;
 
 class DownloadingHeadersSyncStateTest {
+    @Test
+    void bodyPeersAreLimitedToTheContiguousPrefixMatchingBothHeightAndHash() {
+        SyncEventsHandler events = mock(SyncEventsHandler.class);
+        Peer selectedPeer = mock(Peer.class);
+        Peer fork = mock(Peer.class);
+        Keccak256 firstHash = TestUtils.generateHash("first");
+        Keccak256 secondHash = TestUtils.generateHash("second");
+        BlockIdentifier genesis = new BlockIdentifier(new byte[32], 0);
+        BlockIdentifier first = new BlockIdentifier(firstHash.getBytes(), 1);
+        BlockIdentifier second = new BlockIdentifier(secondHash.getBytes(), 2);
+        List<BlockIdentifier> selected = List.of(genesis, first, second);
+        DownloadingHeadersSyncState state = new DownloadingHeadersSyncState(
+                SyncConfiguration.DEFAULT, events, mock(ConsensusValidationMainchainView.class),
+                mock(DependentBlockHeaderRule.class), mock(BlockHeaderValidationRule.class),
+                selectedPeer, Map.of(selectedPeer, selected), 0);
+        BlockHeader firstHeader = mock(BlockHeader.class);
+        when(firstHeader.getHash()).thenReturn(firstHash);
+        BlockHeader secondHeader = mock(BlockHeader.class);
+        when(secondHeader.getHash()).thenReturn(secondHash);
+
+        state.onEnter();
+        state.newSkeleton(List.of(genesis), mock(Peer.class));
+        state.newSkeleton(List.of(genesis, new BlockIdentifier(firstHash.getBytes(), 2), second), mock(Peer.class));
+        state.newSkeleton(List.of(genesis, new BlockIdentifier(new byte[32], 1), second), mock(Peer.class));
+        state.newSkeleton(List.of(genesis, first, new BlockIdentifier(new byte[32], 2)), fork);
+        state.newSkeleton(List.of(genesis, first), selectedPeer);
+        state.newBlockHeaders(selectedPeer, List.of(firstHeader));
+        state.newBlockHeaders(selectedPeer, List.of(secondHeader));
+
+        verify(events).startDownloadingBodies(anyList(),
+                eq(Map.of(selectedPeer, selected, fork, List.of(genesis, first))), eq(selectedPeer));
+    }
+
     @Test
     void itIgnoresNewPeerInformation() {
         SyncConfiguration syncConfiguration = SyncConfiguration.DEFAULT;

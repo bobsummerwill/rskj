@@ -96,7 +96,8 @@ public class TrieStoreImpl implements TrieStore {
 
         logger.trace("Start saving trie, level : {}", level);
 
-        byte[] trieKeyBytes = trie.getHash().getBytes();
+        // Embedded leaves have no separate node key. Their long values still need to be stored.
+        byte[] trieKeyBytes = isRootNode || !trie.isEmbeddable() ? trie.getHash().getBytes() : null;
 
         if (traceInfo != null) {
             traceInfo.numOfSavesInSaveTrie++;
@@ -132,7 +133,7 @@ public class TrieStoreImpl implements TrieStore {
             logger.trace("End Putting in store, hasLongValue. Level: {}", level);
         }
 
-        if (trie.isEmbeddable() && !isRootNode) {
+        if (trieKeyBytes == null) {
             logger.trace("End Saving. Level: {}", level);
             return;
         }

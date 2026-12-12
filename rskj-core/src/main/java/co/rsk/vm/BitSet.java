@@ -35,6 +35,12 @@ public class BitSet {
         this.bytes = new byte[bsize];
     }
 
+    public BitSet copy() {
+        BitSet copy = new BitSet(size);
+        System.arraycopy(bytes, 0, copy.bytes, 0, bytes.length);
+        return copy;
+    }
+
     public void set(int position) {
         if (position < 0 || position >= this.size) {
             throw new IndexOutOfBoundsException(String.format("Index: %s, Size: %s", position, this.size));

@@ -44,7 +44,12 @@ import static co.rsk.core.BlockDifficulty.ZERO;
 import static org.ethereum.TestUtils.*;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 public abstract class IndexedBlockStoreTest {
@@ -967,6 +972,72 @@ public abstract class IndexedBlockStoreTest {
 
         assertEquals(block1.getCumulativeDifficulty(), indexedBlockStore.getTotalDifficultyForHash(block1.getHash().getBytes()));
         assertEquals(block2.getCumulativeDifficulty(), indexedBlockStore.getTotalDifficultyForHash(block2.getHash().getBytes()));
+    }
+
+    @Test
+    void repeatedMissesShouldReadOnceUntilBlockIsSaved() {
+        KeyValueDataSource db = spy(new HashMapDB());
+        IndexedBlockStore store = new IndexedBlockStore(blockFactory, db, new HashMapBlocksIndex());
+        Block block = RskTestFactory.getGenesisInstance(new TestSystemProperties());
+        byte[] hash = block.getHash().getBytes();
+        byte[] lookup = hash.clone();
+
+        assertNull(store.getBlockByHash(lookup));
+        lookup[0] ^= 1;
+        assertFalse(store.isBlockExist(hash));
+        assertEquals(ZERO, store.getTotalDifficultyForHash(hash));
+        store.saveBlock(block, block.getCumulativeDifficulty(), true);
+
+        assertSame(block, store.getBlockByHash(hash));
+        verify(db).get(any(byte[].class));
+        verify(db).put(hash, block.getEncoded());
+
+        store.removeBlock(block);
+        assertNull(store.getBlockByHash(hash));
+        verify(db, times(2)).get(any(byte[].class));
+    }
+
+    @Test
+    void evictedMissShouldConsultStorageAgain() {
+        KeyValueDataSource db = mock(KeyValueDataSource.class);
+        IndexedBlockStore store = new IndexedBlockStore(blockFactory, db, new HashMapBlocksIndex());
+        byte[] first = new byte[32];
+        assertNull(store.getBlockByHash(first));
+        for (int i = 1; i <= 5000; i++) {
+            store.getBlockByHash(ByteUtil.bigIntegerToBytes(BigInteger.valueOf(i), 32));
+        }
+        assertNull(store.getBlockByHash(first));
+        verify(db, times(2)).get(first);
+    }
+
+    @Test
+    void siblingLookupShouldReuseDecodedBlock() {
+        Block block = RskTestFactory.getGenesisInstance(new TestSystemProperties());
+        byte[] hash = block.getHash().getBytes();
+        BlockFactory factory = mock(BlockFactory.class);
+        when(factory.decodeBlock(block.getEncoded())).thenReturn(block);
+        KeyValueDataSource db = spy(new HashMapDB());
+        db.put(hash, block.getEncoded());
+        IndexedBlockStore store = new IndexedBlockStore(factory, db, new HashMapBlocksIndex());
+
+        assertEquals(Map.of(), store.getSiblingsFromBlockByHash(block.getHash()));
+        assertSame(block, store.getBlockByHash(hash));
+        verify(db).get(hash);
+    }
+
+    @Test
+    void saveWithoutPriorLookupShouldPreserveStoredBodyAndReuseSiblings() {
+        KeyValueDataSource db = mock(KeyValueDataSource.class);
+        IndexedBlockStore store = new IndexedBlockStore(blockFactory, db, new HashMapBlocksIndex());
+        Block block = RskTestFactory.getGenesisInstance(new TestSystemProperties());
+        byte[] hash = block.getHash().getBytes();
+        when(db.get(hash)).thenReturn(block.getEncoded());
+
+        store.saveBlock(block, block.getCumulativeDifficulty(), true);
+        verify(db, never()).put(hash, block.getEncoded());
+        var siblings = store.getSiblingsFromBlockByHash(block.getHash());
+        assertSame(block, store.getBlockByHash(hash));
+        assertSame(siblings, store.getSiblingsFromBlockByHash(block.getHash()));
     }
 
     @Test
