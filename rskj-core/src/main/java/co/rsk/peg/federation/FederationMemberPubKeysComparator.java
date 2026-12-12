@@ -27,11 +27,11 @@ public class FederationMemberPubKeysComparator implements Comparator<FederationM
 
     @Override
     public int compare(FederationMember fed1, FederationMember fed2) {
-        int btcKeysComparison = comparator.compare(fed1.getBtcPublicKey().getPubKey(), fed2.getBtcPublicKey().getPubKey());
+        int btcKeysComparison = comparator.compare(fed1.getBtcPublicKeyBytesInternal(), fed2.getBtcPublicKeyBytesInternal());
         if (btcKeysComparison == 0) {
-            int rskKeysComparison = comparator.compare(fed1.getRskPublicKey().getPubKey(), fed2.getRskPublicKey().getPubKey());
+            int rskKeysComparison = comparator.compare(fed1.getRskPublicKeyUncompressedBytesInternal(), fed2.getRskPublicKeyUncompressedBytesInternal());
             if (rskKeysComparison == 0) {
-                return comparator.compare(fed1.getMstPublicKey().getPubKey(), fed2.getMstPublicKey().getPubKey());
+                return comparator.compare(fed1.getMstPublicKeyUncompressedBytesInternal(), fed2.getMstPublicKeyUncompressedBytesInternal());
             }
             return rskKeysComparison;
         }
