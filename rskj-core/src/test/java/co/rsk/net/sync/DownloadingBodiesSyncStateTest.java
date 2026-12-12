@@ -20,6 +20,7 @@ package co.rsk.net.sync;
 
 import co.rsk.core.BlockDifficulty;
 import co.rsk.core.Coin;
+import co.rsk.net.BlockProcessResult;
 import co.rsk.net.BlockSyncService;
 import co.rsk.net.NodeID;
 import co.rsk.net.Peer;
@@ -27,16 +28,20 @@ import co.rsk.net.messages.BodyResponseMessage;
 import co.rsk.scoring.EventType;
 import co.rsk.validators.SyncBlockValidatorRule;
 import org.ethereum.TestUtils;
+import org.ethereum.core.Block;
 import org.ethereum.core.BlockFactory;
 import org.ethereum.core.BlockHeader;
 import org.ethereum.core.BlockHeaderExtension;
 import org.ethereum.core.BlockHeaderExtensionV2;
 import org.ethereum.core.BlockHeaderV1;
+import org.ethereum.core.BlockIdentifier;
 import org.ethereum.core.Blockchain;
 import org.ethereum.crypto.HashUtil;
 import org.ethereum.util.RLP;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 import java.math.BigInteger;
 import java.net.InetAddress;
@@ -72,6 +77,47 @@ class DownloadingBodiesSyncStateTest {
 
         when(peer.getPeerNodeID()).thenReturn(new NodeID(new byte[]{2}));
         when(peer.getAddress()).thenReturn(InetAddress.getByName("127.0.0.1"));
+    }
+
+    @Test
+    void peersShareTheFirstChunkAndRetryItsMissingBodyBeforeTheNextChunk() {
+        Peer other = mock(Peer.class);
+        when(other.getPeerNodeID()).thenReturn(new NodeID(new byte[]{3}));
+        BlockHeader first = mock(BlockHeader.class);
+        BlockHeader second = mock(BlockHeader.class);
+        BlockHeader third = mock(BlockHeader.class);
+        when(first.getHash()).thenReturn(TestUtils.generateHash("first"));
+        when(second.getHash()).thenReturn(TestUtils.generateHash("second"));
+        when(third.getHash()).thenReturn(TestUtils.generateHash("third"));
+        List<BlockIdentifier> skeleton = List.of(new BlockIdentifier(new byte[32], 0),
+                new BlockIdentifier(second.getHash().getBytes(), 2), new BlockIdentifier(third.getHash().getBytes(), 3));
+        List<Deque<BlockHeader>> chunks = List.of(new ArrayDeque<>(List.of(first, second)), new ArrayDeque<>(List.of(third)));
+        DownloadingBodiesSyncState state = new DownloadingBodiesSyncState(syncConfiguration, syncEventsHandler,
+                peersInformation, blockchain, blockFactory, blockSyncService, syncBlockValidatorRule,
+                chunks, Map.of(peer, skeleton, other, skeleton));
+        when(syncEventsHandler.sendBodyRequest(any(), any())).thenReturn(1L, 2L, 3L, 4L);
+        Block block = mock(Block.class);
+        when(blockFactory.newBlock(any(), anyList(), anyList())).thenReturn(block);
+        when(syncBlockValidatorRule.isValid(block)).thenReturn(false, true);
+        when(blockSyncService.processBlock(eq(block), any(), eq(true))).thenReturn(mock(BlockProcessResult.class));
+
+        state.onEnter();
+        InOrder requests = inOrder(syncEventsHandler);
+        ArgumentCaptor<Peer> assigned = ArgumentCaptor.forClass(Peer.class);
+        requests.verify(syncEventsHandler).sendBodyRequest(assigned.capture(), eq(first));
+        requests.verify(syncEventsHandler).sendBodyRequest(assigned.capture(), eq(second));
+        Peer failed = assigned.getAllValues().get(0);
+        Peer remaining = assigned.getAllValues().get(1);
+
+        state.newBody(new BodyResponseMessage(1, List.of(), List.of(), null), failed);
+        state.newBody(new BodyResponseMessage(2, List.of(), List.of(), null), remaining);
+        requests.verify(syncEventsHandler).sendBodyRequest(remaining, first);
+        state.newBody(new BodyResponseMessage(3, List.of(), List.of(), null), remaining);
+        requests.verify(syncEventsHandler).sendBodyRequest(remaining, third);
+        state.newBody(new BodyResponseMessage(4, List.of(), List.of(), null), remaining);
+        requests.verify(syncEventsHandler).stopSyncing();
+        verify(syncBlockValidatorRule, times(4)).isValid(block);
+        verify(blockSyncService, times(3)).processBlock(block, remaining, true);
     }
 
     @Test
