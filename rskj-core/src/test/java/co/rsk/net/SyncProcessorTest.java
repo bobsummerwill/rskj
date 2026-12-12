@@ -15,6 +15,7 @@ import co.rsk.net.sync.*;
 import co.rsk.net.utils.StatusUtils;
 import co.rsk.peg.BridgeSupportFactory;
 import co.rsk.peg.RepositoryBtcBlockStoreWithCache;
+import co.rsk.scoring.EventType;
 import co.rsk.scoring.PeerScoringManager;
 import co.rsk.test.builders.BlockChainBuilder;
 import co.rsk.validators.*;
@@ -1016,6 +1017,54 @@ class SyncProcessorTest {
 
         Assertions.assertEquals(30, request.getStartNumber());
         Assertions.assertEquals(1, processor.getExpectedResponses().size());
+    }
+
+    @Test
+    void matchingSkeletonDuringHeadersStartsDistinctBodyRequestsWithoutWaitingForAllPeers() {
+        SimplePeer anchor = new SimplePeer(new byte[] {1});
+        SimplePeer helper = new SimplePeer(new byte[] {2});
+        SimplePeer late = new SimplePeer(new byte[] {3});
+        PeersInformation peers = mock(PeersInformation.class);
+        when(peers.getBestPeerCandidates()).thenReturn(List.of(anchor, helper, late));
+        SyncProcessor processor = new SyncProcessor(
+                mock(Blockchain.class), mock(BlockStore.class), mock(ConsensusValidationMainchainView.class),
+                mock(BlockSyncService.class), SyncConfiguration.IMMEDIATE_FOR_TESTING, blockFactory,
+                mock(BlockHeaderValidationRule.class), mock(SyncBlockValidatorRule.class),
+                DIFFICULTY_CALCULATOR, peers, mock(Genesis.class), mock(EthereumListener.class));
+        Keccak256 firstHash = TestUtils.generateHash("first");
+        Keccak256 secondHash = TestUtils.generateHash("second");
+        List<BlockIdentifier> skeleton = List.of(
+                new BlockIdentifier(new byte[32], 0),
+                new BlockIdentifier(firstHash.getBytes(), 1),
+                new BlockIdentifier(secondHash.getBytes(), 2));
+        BlockHeader first = mock(BlockHeader.class);
+        when(first.getHash()).thenReturn(firstHash);
+        BlockHeader second = mock(BlockHeader.class);
+        when(second.getHash()).thenReturn(secondHash);
+
+        processor.startDownloadingSkeleton(0, anchor);
+        SkeletonRequestMessage anchorRequest = (SkeletonRequestMessage) anchor.getMessages().get(0);
+        SkeletonRequestMessage helperRequest = (SkeletonRequestMessage) helper.getMessages().get(0);
+        SkeletonRequestMessage lateRequest = (SkeletonRequestMessage) late.getMessages().get(0);
+        processor.processSkeletonResponse(anchor, new SkeletonResponseMessage(anchorRequest.getId(), skeleton));
+        BlockHeadersRequestMessage firstRequest = (BlockHeadersRequestMessage) anchor.getMessages().get(1);
+        processor.processBlockHeadersResponse(anchor, new BlockHeadersResponseMessage(firstRequest.getId(), List.of(first)));
+
+        SkeletonResponseMessage helperResponse = new SkeletonResponseMessage(helperRequest.getId(), skeleton);
+        processor.processSkeletonResponse(late, helperResponse);
+        verify(peers).reportEventToPeerScoring(late, EventType.UNEXPECTED_MESSAGE,
+                "Unexpected skeleton response received on {}", SyncProcessor.class);
+        processor.processSkeletonResponse(helper, helperResponse);
+        BlockHeadersRequestMessage secondRequest = (BlockHeadersRequestMessage) anchor.getMessages().get(2);
+        processor.processBlockHeadersResponse(anchor, new BlockHeadersResponseMessage(secondRequest.getId(), List.of(second)));
+
+        BodyRequestMessage anchorBody = (BodyRequestMessage) anchor.getMessages().get(3);
+        BodyRequestMessage helperBody = (BodyRequestMessage) helper.getMessages().get(1);
+        Assertions.assertEquals(Set.of(firstHash, secondHash),
+                Set.of(new Keccak256(anchorBody.getBlockHash()), new Keccak256(helperBody.getBlockHash())));
+        processor.processSkeletonResponse(late, new SkeletonResponseMessage(lateRequest.getId(), skeleton));
+        Assertions.assertEquals(1, late.getMessages().size());
+        Assertions.assertEquals(Set.of(anchorBody.getId(), helperBody.getId()), processor.getExpectedResponses().keySet());
     }
 
     @Test
