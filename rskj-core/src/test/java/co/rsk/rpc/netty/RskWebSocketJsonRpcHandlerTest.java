@@ -20,21 +20,22 @@ package co.rsk.rpc.netty;
 import co.rsk.jsonrpc.JsonRpcBooleanResult;
 import co.rsk.jsonrpc.JsonRpcVersion;
 import co.rsk.rpc.EthSubscriptionNotificationEmitter;
-import co.rsk.rpc.JsonRpcSerializer;
 import co.rsk.rpc.modules.RskJsonRpcMethod;
 import co.rsk.rpc.modules.eth.subscribe.*;
 import io.netty.buffer.DefaultByteBufHolder;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class RskWebSocketJsonRpcHandlerTest {
@@ -44,12 +45,10 @@ class RskWebSocketJsonRpcHandlerTest {
 
     private RskWebSocketJsonRpcHandler handler;
     private EthSubscriptionNotificationEmitter emitter;
-    private JsonRpcSerializer serializer;
 
     @BeforeEach
     void setUp() {
         emitter = mock(EthSubscriptionNotificationEmitter.class);
-        serializer = mock(JsonRpcSerializer.class);
         handler = new RskWebSocketJsonRpcHandler(emitter);
     }
 
@@ -100,37 +99,59 @@ class RskWebSocketJsonRpcHandlerTest {
     }
 
     @Test
-    void handlerDeserializesAndHandlesRequest() throws Exception {
+    void subscriptionReleasesTheFrameWithoutAllocatingACopy() {
+        EmbeddedChannel channel = new EmbeddedChannel(handler);
+        when(emitter.visit(any(EthSubscribeNewHeadsParams.class), eq(channel))).thenReturn(SAMPLE_SUBSCRIPTION_ID_1);
+        DefaultByteBufHolder msg = spy(new DefaultByteBufHolder(Unpooled.directBuffer()));
+        msg.content().writeCharSequence(
+                "{\"jsonrpc\":\"2.0\",\"id\":\"teste\",\"method\":\"eth_subscribe\",\"params\":[\"newHeads\"]}",
+                StandardCharsets.UTF_8);
 
-    	String json = "{\"jsonrpc\":\"2.0\",\"id\":\"teste\",\"method\":\"eth_subscribe\",\"params\":[\"newHeads\"]}";
-
-        Channel channel = mock(Channel.class);
-        ChannelHandlerContext ctx = mock(ChannelHandlerContext.class);
-        when(ctx.channel())
-                .thenReturn(channel);
-
-        when(emitter.visit(any(EthSubscribeNewHeadsParams.class), eq(channel)))
-                .thenReturn(SAMPLE_SUBSCRIPTION_ID_1);
-
-        DefaultByteBufHolder msg = new DefaultByteBufHolder(Unpooled.copiedBuffer(json.getBytes()));
-        handler.channelRead(ctx, msg);
-
-        verify(ctx, times(1)).writeAndFlush(new TextWebSocketFrame("{\"jsonrpc\":\"2.0\",\"id\":\"teste\",\"result\":\"0x3075\"}"));
-        verify(ctx, never()).fireChannelRead(any());
+        try {
+            assertFalse(channel.writeInbound(msg));
+            assertEquals(0, msg.refCnt());
+            verify(msg, never()).copy();
+            TextWebSocketFrame response = channel.readOutbound();
+            try {
+                assertEquals("{\"jsonrpc\":\"2.0\",\"id\":\"teste\",\"result\":\"0x3075\"}", response.text());
+            } finally {
+                response.release();
+            }
+        } finally {
+            channel.finishAndReleaseAll();
+        }
+        verify(emitter).unsubscribe(channel);
     }
 
     @Test
-    void handlerPassesRequestToNextHandlerOnException() throws Exception {
-        ChannelHandlerContext ctx = mock(ChannelHandlerContext.class);
+    void subscriptionFailureReleasesTheFrameWithoutAllocatingACopy() {
+        EmbeddedChannel channel = new EmbeddedChannel(handler);
+        when(emitter.visit(any(EthSubscribeNewHeadsParams.class), eq(channel))).thenThrow(new IllegalStateException());
+        TextWebSocketFrame frame = spy(new TextWebSocketFrame(
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"eth_subscribe\",\"params\":[\"newHeads\"]}"));
 
-        when(serializer.deserializeRequest(any()))
-                .thenThrow(new IOException());
+        try {
+            assertThrows(IllegalStateException.class, () -> channel.writeInbound(frame));
+            assertEquals(0, frame.refCnt());
+            verify(frame, never()).copy();
+        } finally {
+            channel.finishAndReleaseAll();
+        }
+    }
 
-        DefaultByteBufHolder msg = new DefaultByteBufHolder(Unpooled.copiedBuffer("raw".getBytes()));
-        handler.channelRead(ctx, msg);
-
-        verify(ctx, never()).writeAndFlush(any());
-        verify(ctx, times(1)).fireChannelRead(msg);
+    @Test
+    void fallbackTransfersOneReadableFrameToTheNextHandler() {
+        EmbeddedChannel channel = new EmbeddedChannel(handler);
+        TextWebSocketFrame frame = new TextWebSocketFrame("raw");
+        try {
+            assertTrue(channel.writeInbound(frame));
+            assertEquals(1, frame.refCnt());
+            assertEquals("raw", frame.text());
+            assertNull(channel.readOutbound());
+        } finally {
+            channel.finishAndReleaseAll();
+        }
+        assertEquals(0, frame.refCnt());
     }
 
     private static EthSubscribeRequest createMockRequest(EthSubscribeParams ethSubscribeParams) {

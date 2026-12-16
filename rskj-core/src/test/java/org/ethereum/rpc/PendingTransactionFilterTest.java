@@ -18,6 +18,7 @@
 
 package org.ethereum.rpc;
 
+import co.rsk.crypto.Keccak256;
 import co.rsk.test.builders.AccountBuilder;
 import co.rsk.test.builders.TransactionBuilder;
 import org.ethereum.core.Account;
@@ -27,10 +28,30 @@ import org.junit.jupiter.api.Test;
 
 import java.math.BigInteger;
 
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
 /**
  * Created by ajlopez on 17/01/2018.
  */
 class PendingTransactionFilterTest {
+
+    @Test
+    void eventSnapshotsOnlyTheHashAndPreservesHistoryAcrossPolls() {
+        PendingTransactionFilter filter = new PendingTransactionFilter();
+        Transaction transaction = mock(Transaction.class);
+        when(transaction.getHash()).thenReturn(Keccak256.ZERO_HASH);
+        Object[] expected = {"0x0000000000000000000000000000000000000000000000000000000000000000"};
+
+        filter.newPendingTx(transaction);
+
+        Assertions.assertArrayEquals(expected, filter.getNewEvents());
+        Assertions.assertArrayEquals(new Object[0], filter.getNewEvents());
+        Assertions.assertArrayEquals(expected, filter.getEvents());
+        verify(transaction).getHash();
+    }
+
     @Test
     void noEvents() {
         PendingTransactionFilter filter = new PendingTransactionFilter();

@@ -25,21 +25,9 @@ import org.ethereum.core.Transaction;
  */
 
 public class PendingTransactionFilter extends Filter {
-    static class PendingTransactionFilterEvent implements FilterEvent {
-        private final Transaction tx;
-
-        PendingTransactionFilterEvent(Transaction tx) {
-            this.tx = tx;
-        }
-
-        @Override
-        public String getJsonEventObject() {
-            return tx.getHash().toJsonString();
-        }
-    }
 
     @Override
     public void newPendingTx(Transaction tx) {
-        add(new PendingTransactionFilterEvent(tx));
+        add(tx.getHash()::toJsonString);
     }
 }

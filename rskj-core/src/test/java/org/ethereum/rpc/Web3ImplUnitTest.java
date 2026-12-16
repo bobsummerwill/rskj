@@ -90,6 +90,17 @@ class Web3ImplUnitTest {
     }
 
     @Test
+    void eth_getLogs_keepsOneShotQueriesOutOfTheFilterRegistry() throws Exception {
+        FilterManager filters = spy(new FilterManager(mock(Ethereum.class)));
+        TestUtils.setInternalState(target, "filterManager", filters);
+        BlockHashParam blockHash = new BlockHashParam("0x0000000000000000000000000000000000000000000000000000000000000001");
+        FilterRequestParam request = new FilterRequestParam(null, null, null, null, blockHash);
+
+        assertEquals(0, target.eth_getLogs(request).length);
+        verifyNoInteractions(filters);
+    }
+
+    @Test
     void eth_getBalance_stateCannotBeRetrieved() {
         String id = "id";
         String addr = "0x0011223344556677880011223344556677889900";

@@ -53,7 +53,7 @@ public class RocksDbDataSource implements KeyValueDataSource {
     private final String databaseDir;
     private final String name;
 
-    private final Options options = createOptions();
+    private Options options;
     private RocksDB db;
     private boolean alive;
 
@@ -109,9 +109,20 @@ public class RocksDbDataSource implements KeyValueDataSource {
     }
 
     private void openDb(Path dbPath) throws RocksDBException {
-        db = RocksDB.open(options, dbPath.toString());
-
-        alive = true;
+        options = new Options();
+        try {
+            options.setCreateIfMissing(true);
+            options.setCompressionType(CompressionType.NO_COMPRESSION);
+            options.setArenaBlockSize(GENERAL_SIZE);
+            options.setWriteBufferSize(GENERAL_SIZE);
+            options.setParanoidChecks(true);
+            db = RocksDB.open(options, dbPath.toString());
+            alive = true;
+        } finally {
+            if (!alive) {
+                options.close();
+            }
+        }
     }
 
     public static Path getPathForName(String name, String databaseDir) {
@@ -278,14 +289,14 @@ public class RocksDbDataSource implements KeyValueDataSource {
             throw new IllegalArgumentException("Cannot update null values");
         }
         // Note that this is not atomic.
-        try (WriteBatch batch = new WriteBatch()) {
+        try (WriteBatch batch = new WriteBatch(); WriteOptions writeOptions = new WriteOptions()) {
             for (Map.Entry<ByteArrayWrapper, byte[]> entry : rows.entrySet()) {
                 batch.put(entry.getKey().getData(), entry.getValue());
             }
             for (ByteArrayWrapper deleteKey : deleteKeys) {
                 batch.delete(deleteKey.getData());
             }
-            db.write(new WriteOptions(), batch);
+            db.write(writeOptions, batch);
         } catch (RocksDBException e) {
             logger.error("Exception. Not retrying.", e);
             throw new RuntimeException(e);
@@ -349,9 +360,12 @@ public class RocksDbDataSource implements KeyValueDataSource {
             }
 
             logger.debug("Close db: {}", name);
-            db.close();
-
-            alive = false;
+            try {
+                db.close();
+            } finally {
+                alive = false;
+                options.close();
+            }
         } finally {
             resetDbLock.writeLock().unlock();
             profiler.stop(metric);
@@ -361,15 +375,5 @@ public class RocksDbDataSource implements KeyValueDataSource {
     @Override
     public void flush() {
         // All is flushed immediately: there is no uncommittedCache to flush
-    }
-
-    private static Options createOptions() {
-        Options options = new Options();
-        options.setCreateIfMissing(true);
-        options.setCompressionType(CompressionType.NO_COMPRESSION);
-        options.setArenaBlockSize(GENERAL_SIZE);
-        options.setWriteBufferSize(GENERAL_SIZE);
-        options.setParanoidChecks(true);
-        return options;
     }
 }

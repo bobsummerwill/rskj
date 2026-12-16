@@ -994,19 +994,15 @@ public class Web3Impl implements Web3 {
 
     @Override
     public String eth_newFilter(FilterRequestParam filterRequestParam) throws Exception {
-        return newFilter(filterRequestParam.toFilterRequest());
+        FilterRequest request = filterRequestParam.toFilterRequest();
+        String id = filterManager.registerFilter(buildLogFilter(request));
+        logger.debug("eth_newFilter({}): {}", request, id);
+        return id;
     }
 
-    private String newFilter(FilterRequest fr) {
-        String str = null;
-        try {
-            Filter filter = LogFilter.fromFilterRequest(fr, blockchain, blocksBloomStore, config.getRpcEthGetLogsMaxBlockToQuery(), config.getRpcEthGetLogsMaxLogsToReturn());
-            return filterManager.registerFilter(filter);
-        } finally {
-            if (logger.isDebugEnabled()) {
-                logger.debug("eth_newFilter({}): {}", fr, str);
-            }
-        }
+    private LogFilter buildLogFilter(FilterRequest request) {
+        return LogFilter.fromFilterRequest(request, blockchain, blocksBloomStore,
+                config.getRpcEthGetLogsMaxBlockToQuery(), config.getRpcEthGetLogsMaxLogsToReturn());
     }
 
     @Override
@@ -1095,11 +1091,7 @@ public class Web3Impl implements Web3 {
     @Override
     public Object[] eth_getLogs(FilterRequestParam fr) throws Exception {
         logger.debug("eth_getLogs ...");
-        String id = newFilter(fr.toFilterRequest());
-        final var idParam = new HexDataParam(id);
-        Object[] ret = eth_getFilterLogs(idParam);
-        eth_uninstallFilter(idParam);
-        return ret;
+        return buildLogFilter(fr.toFilterRequest()).getEvents();
     }
 
     @Override
