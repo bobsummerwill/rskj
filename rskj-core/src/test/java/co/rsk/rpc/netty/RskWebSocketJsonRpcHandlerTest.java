@@ -22,8 +22,10 @@ import co.rsk.jsonrpc.JsonRpcVersion;
 import co.rsk.rpc.EthSubscriptionNotificationEmitter;
 import co.rsk.rpc.modules.RskJsonRpcMethod;
 import co.rsk.rpc.modules.eth.subscribe.*;
-import io.netty.buffer.DefaultByteBufHolder;
-import io.netty.buffer.Unpooled;
+import io.netty.buffer.AbstractByteBufAllocator;
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.UnpooledDirectByteBuf;
+import io.netty.buffer.UnpooledHeapByteBuf;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.embedded.EmbeddedChannel;
@@ -32,6 +34,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -99,18 +103,17 @@ class RskWebSocketJsonRpcHandlerTest {
     }
 
     @Test
-    void subscriptionReleasesTheFrameWithoutAllocatingACopy() {
+    void subscriptionReleasesTheFrameAndEveryBufferDerivedFromIt() {
         EmbeddedChannel channel = new EmbeddedChannel(handler);
         when(emitter.visit(any(EthSubscribeNewHeadsParams.class), eq(channel))).thenReturn(SAMPLE_SUBSCRIPTION_ID_1);
-        DefaultByteBufHolder msg = spy(new DefaultByteBufHolder(Unpooled.directBuffer()));
-        msg.content().writeCharSequence(
-                "{\"jsonrpc\":\"2.0\",\"id\":\"teste\",\"method\":\"eth_subscribe\",\"params\":[\"newHeads\"]}",
-                StandardCharsets.UTF_8);
+        TrackingAllocator allocator = new TrackingAllocator();
+        TextWebSocketFrame frame = frameFrom(allocator,
+                "{\"jsonrpc\":\"2.0\",\"id\":\"teste\",\"method\":\"eth_subscribe\",\"params\":[\"newHeads\"]}");
 
         try {
-            assertFalse(channel.writeInbound(msg));
-            assertEquals(0, msg.refCnt());
-            verify(msg, never()).copy();
+            assertFalse(channel.writeInbound(frame));
+            assertEquals(0, frame.refCnt());
+            assertEquals(0, allocator.unreleasedBuffers());
             TextWebSocketFrame response = channel.readOutbound();
             try {
                 assertEquals("{\"jsonrpc\":\"2.0\",\"id\":\"teste\",\"result\":\"0x3075\"}", response.text());
@@ -124,16 +127,17 @@ class RskWebSocketJsonRpcHandlerTest {
     }
 
     @Test
-    void subscriptionFailureReleasesTheFrameWithoutAllocatingACopy() {
+    void subscriptionFailureReleasesTheFrameAndEveryBufferDerivedFromIt() {
         EmbeddedChannel channel = new EmbeddedChannel(handler);
         when(emitter.visit(any(EthSubscribeNewHeadsParams.class), eq(channel))).thenThrow(new IllegalStateException());
-        TextWebSocketFrame frame = spy(new TextWebSocketFrame(
-                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"eth_subscribe\",\"params\":[\"newHeads\"]}"));
+        TrackingAllocator allocator = new TrackingAllocator();
+        TextWebSocketFrame frame = frameFrom(allocator,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"eth_subscribe\",\"params\":[\"newHeads\"]}");
 
         try {
             assertThrows(IllegalStateException.class, () -> channel.writeInbound(frame));
             assertEquals(0, frame.refCnt());
-            verify(frame, never()).copy();
+            assertEquals(0, allocator.unreleasedBuffers());
         } finally {
             channel.finishAndReleaseAll();
         }
@@ -161,6 +165,44 @@ class RskWebSocketJsonRpcHandlerTest {
                 "35",
                 ethSubscribeParams
         );
+    }
+
+    private static TextWebSocketFrame frameFrom(TrackingAllocator allocator, String text) {
+        ByteBuf content = allocator.directBuffer();
+        content.writeCharSequence(text, StandardCharsets.UTF_8);
+        return new TextWebSocketFrame(content);
+    }
+
+    /**
+     * Records every buffer it allocates. Copies of a buffer come from the buffer's own allocator,
+     * so this also sees any copy the handler makes of the frame.
+     */
+    private static final class TrackingAllocator extends AbstractByteBufAllocator {
+        private final List<ByteBuf> allocated = new ArrayList<>();
+
+        @Override
+        protected ByteBuf newHeapBuffer(int initialCapacity, int maxCapacity) {
+            return track(new UnpooledHeapByteBuf(this, initialCapacity, maxCapacity));
+        }
+
+        @Override
+        protected ByteBuf newDirectBuffer(int initialCapacity, int maxCapacity) {
+            return track(new UnpooledDirectByteBuf(this, initialCapacity, maxCapacity));
+        }
+
+        @Override
+        public boolean isDirectBufferPooled() {
+            return false;
+        }
+
+        long unreleasedBuffers() {
+            return allocated.stream().filter(buffer -> buffer.refCnt() > 0).count();
+        }
+
+        private ByteBuf track(ByteBuf buffer) {
+            allocated.add(buffer);
+            return buffer;
+        }
     }
 
     // TODO unsubscribe

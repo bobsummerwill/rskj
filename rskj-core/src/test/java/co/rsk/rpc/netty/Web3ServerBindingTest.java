@@ -2,6 +2,7 @@ package co.rsk.rpc.netty;
 
 import co.rsk.config.InternalService;
 import io.netty.bootstrap.ServerBootstrap;
+import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.nio.NioEventLoopGroup;
 import org.junit.jupiter.api.Test;
@@ -17,6 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.withSettings;
@@ -65,6 +67,54 @@ class Web3ServerBindingTest {
         } finally {
             Thread.interrupted();
         }
+    }
+
+    @Test
+    void stopAfterSuccessfulStartClosesTheChannelAndBothEventLoopGroups() throws InterruptedException {
+        ChannelFuture closed = mock(ChannelFuture.class);
+        Channel serverChannel = mock(Channel.class);
+        when(serverChannel.close()).thenReturn(closed);
+        ChannelFuture bind = successfulBind(serverChannel);
+
+        try (MockedConstruction<NioEventLoopGroup> groups = mockConstruction(NioEventLoopGroup.class);
+             MockedConstruction<ServerBootstrap> ignored = bootstrapReturning(bind)) {
+            InternalService server = new Web3HttpServer(HOST, PORT, 0, true, null, null, null, 1024);
+            server.start();
+            assertEquals(2, groups.constructed().size());
+            verify(groups.constructed().get(0), never()).shutdownGracefully();
+            verify(groups.constructed().get(1), never()).shutdownGracefully();
+
+            server.stop();
+
+            verify(closed).awaitUninterruptibly();
+            verify(groups.constructed().get(0)).shutdownGracefully();
+            verify(groups.constructed().get(1)).shutdownGracefully();
+        }
+    }
+
+    @Test
+    void secondStartKeepsTheRunningServerAndAllocatesNoGroups() throws InterruptedException {
+        ChannelFuture bind = successfulBind(mock(Channel.class));
+
+        try (MockedConstruction<NioEventLoopGroup> groups = mockConstruction(NioEventLoopGroup.class);
+             MockedConstruction<ServerBootstrap> ignored = bootstrapReturning(bind)) {
+            InternalService server = new Web3WebSocketServer(HOST, PORT, null, null, 1, 1024, 1024);
+            server.start();
+
+            assertThrows(IllegalStateException.class, server::start);
+
+            assertEquals(2, groups.constructed().size());
+            verify(groups.constructed().get(0), never()).shutdownGracefully();
+            verify(groups.constructed().get(1), never()).shutdownGracefully();
+        }
+    }
+
+    private static ChannelFuture successfulBind(Channel serverChannel) throws InterruptedException {
+        ChannelFuture bind = mock(ChannelFuture.class);
+        when(bind.await()).thenReturn(bind);
+        when(bind.isSuccess()).thenReturn(true);
+        when(bind.channel()).thenReturn(serverChannel);
+        return bind;
     }
 
     private MockedConstruction<ServerBootstrap> bootstrapReturning(ChannelFuture bind) {
