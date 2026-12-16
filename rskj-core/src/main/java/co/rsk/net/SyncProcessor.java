@@ -302,6 +302,7 @@ public class SyncProcessor implements SyncEventsHandler {
     }
 
     public void onTimePassed(Duration timePassed) {
+        this.peersInformation.cleanExpired();
         this.syncState.tick(timePassed);
     }
 

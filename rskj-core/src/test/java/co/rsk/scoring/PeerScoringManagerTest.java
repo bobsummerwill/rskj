@@ -8,10 +8,15 @@ import org.junit.jupiter.api.Test;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -528,11 +533,11 @@ class PeerScoringManagerTest {
             addresses.add(generateIPAddressV4());
         }
 
-        java.util.concurrent.CountDownLatch ready = new java.util.concurrent.CountDownLatch(2);
-        java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
-        java.util.concurrent.ExecutorService executor = java.util.concurrent.Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
         try {
-            java.util.concurrent.Future<?> writer = executor.submit(() -> {
+            Future<?> writer = executor.submit(() -> {
                 ready.countDown();
                 start.await();
                 for (int i = 0; i < 200; i++) {
@@ -544,7 +549,7 @@ class PeerScoringManagerTest {
                 }
                 return null;
             });
-            java.util.concurrent.Future<?> reader = executor.submit(() -> {
+            Future<?> reader = executor.submit(() -> {
                 ready.countDown();
                 start.await();
                 for (int i = 0; i < 200; i++) {

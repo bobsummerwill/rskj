@@ -107,6 +107,10 @@ public class UDPServer implements InternalService {
         threadFactory.apply(() -> {
             try {
                 startUDPServer();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                logger.error("Discovery can't be started. ", e);
+                throw new PeerDiscoveryException("Discovery can't be started. ", e);
             } catch (Exception e) {
                 logger.error("Discovery can't be started. ", e);
                 throw new PeerDiscoveryException("Discovery can't be started. ", e);
@@ -135,7 +139,7 @@ public class UDPServer implements InternalService {
                 TimeUnit.SECONDS.sleep(5);
             }
         } finally {
-            group.shutdownGracefully().sync();
+            group.shutdownGracefully().awaitUninterruptibly();
         }
     }
 

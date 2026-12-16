@@ -17,11 +17,18 @@
  */
 package org.ethereum.net.p2p;
 
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.embedded.EmbeddedChannel;
+import org.ethereum.TestUtils;
 import org.ethereum.listener.EthereumListener;
 import org.ethereum.net.MessageQueue;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.mockito.Mockito.*;
 
@@ -40,12 +47,16 @@ class P2pHandlerTest {
     @Test
     void shouldDisconnectIfHelloMessageReceived() {
         EmbeddedChannel channel = new EmbeddedChannel(p2pHandler);
-        HelloMessage msg = mock(HelloMessage.class);
-        when(msg.getCommand()).thenReturn(P2pMessageCodes.HELLO);
+        try {
+            HelloMessage msg = mock(HelloMessage.class);
+            when(msg.getCommand()).thenReturn(P2pMessageCodes.HELLO);
 
-        channel.writeInbound(msg);
+            channel.writeInbound(msg);
 
-        verify(msgQueue, times(1)).disconnect();
+            verify(msgQueue, times(1)).disconnect();
+        } finally {
+            channel.finishAndReleaseAll();
+        }
     }
 
     @Test
@@ -58,5 +69,64 @@ class P2pHandlerTest {
         p2pHandlerSpy.channelInactive(null);
 
         verify(p2pHandlerSpy, times(1)).killTimers();
+    }
+
+    @Test
+    void handlerRemovedCancelsPingTaskAndClosesMessageQueueWithoutChannelInactive() {
+        EmbeddedChannel channel = new EmbeddedChannel(p2pHandler);
+        try {
+            ScheduledFuture<?> pingTask = TestUtils.getInternalState(p2pHandler, "pingTask");
+            Assertions.assertNotNull(pingTask);
+            Assertions.assertFalse(pingTask.isCancelled());
+
+            channel.pipeline().remove(p2pHandler);
+
+            Assertions.assertTrue(pingTask.isCancelled());
+            Assertions.assertNull(TestUtils.getInternalState(p2pHandler, "pingTask"));
+            verify(msgQueue, times(1)).close();
+        } finally {
+            channel.finishAndReleaseAll();
+        }
+    }
+
+    @Test
+    void killTimersIsNullSafeBeforeActivationAndChannelInactivePropagatesDownstream() {
+        Assertions.assertDoesNotThrow(() -> p2pHandler.killTimers());
+        verify(msgQueue, times(1)).close();
+
+        AtomicBoolean downstreamInactive = new AtomicBoolean(false);
+        EmbeddedChannel channel = new EmbeddedChannel(p2pHandler, new ChannelInboundHandlerAdapter() {
+            @Override
+            public void channelInactive(ChannelHandlerContext ctx) {
+                downstreamInactive.set(true);
+            }
+        });
+        channel.close().syncUninterruptibly();
+
+        Assertions.assertTrue(downstreamInactive.get());
+    }
+
+    @Test
+    void messageQueueCancelsPreviousTimerOnReactivateAndClearsTimerOnClose() {
+        MessageQueue realQueue = new MessageQueue();
+        ChannelHandlerContext ctx = mock(ChannelHandlerContext.class);
+        try {
+            realQueue.activate(ctx);
+            ScheduledFuture<?> firstTask = TestUtils.getInternalState(realQueue, "timerTask");
+            Assertions.assertNotNull(firstTask);
+            Assertions.assertFalse(firstTask.isCancelled());
+
+            realQueue.activate(ctx);
+            ScheduledFuture<?> secondTask = TestUtils.getInternalState(realQueue, "timerTask");
+            Assertions.assertTrue(firstTask.isCancelled());
+            Assertions.assertNotNull(secondTask);
+            Assertions.assertFalse(secondTask.isCancelled());
+
+            realQueue.close();
+            Assertions.assertTrue(secondTask.isCancelled());
+            Assertions.assertNull(TestUtils.getInternalState(realQueue, "timerTask"));
+        } finally {
+            realQueue.close();
+        }
     }
 }

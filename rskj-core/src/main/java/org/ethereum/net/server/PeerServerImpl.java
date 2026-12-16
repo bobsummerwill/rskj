@@ -65,18 +65,33 @@ public class PeerServerImpl implements PeerServer {
     @Override
     public void start() {
         if (config.getPeerPort() > 0) {
-            ExecutorService executor = Executors.newSingleThreadExecutor(runnable -> {
-                Thread thread = new Thread(runnable, "Peer Server");
-                thread.setUncaughtExceptionHandler(
-                        (exceptionThread, exception) -> logger.error("Unable to start peer server", exception)
-                );
-                return thread;
-            });
+            ExecutorService executor;
             synchronized (this) {
+                if (peerServiceExecutor != null) {
+                    return;
+                }
                 stopped = false;
+                executor = Executors.newSingleThreadExecutor(runnable -> {
+                    Thread thread = new Thread(runnable, "Peer Server");
+                    thread.setUncaughtExceptionHandler(
+                            (exceptionThread, exception) -> logger.error("Unable to start peer server", exception)
+                    );
+                    return thread;
+                });
                 peerServiceExecutor = executor;
             }
-            executor.execute(() -> start(config.getBindAddress(), config.getPeerPort()));
+            executor.execute(() -> {
+                try {
+                    start(config.getBindAddress(), config.getPeerPort());
+                } finally {
+                    synchronized (this) {
+                        if (peerServiceExecutor == executor) {
+                            peerServiceExecutor = null;
+                        }
+                    }
+                    executor.shutdown();
+                }
+            });
         }
 
         logger.info("RskJ node started: enode://{}@{}:{}", Bytes.of(config.nodeId()), config.getPublicIp(), config.getPeerPort());

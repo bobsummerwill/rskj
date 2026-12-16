@@ -30,6 +30,7 @@ import org.ethereum.core.Blockchain;
 import org.ethereum.net.server.ChannelManager;
 
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.Collections;
@@ -113,6 +114,7 @@ public class PeersInformation implements SnapshotPeersInformation {
         SyncPeerStatus peerStatus = this.peerStatuses.get(peer);
 
         if (peerStatus != null && peerNotExpired(peerStatus)) {
+            replaceStalePeerKey(peer, peerStatus);
             return peerStatus;
         }
 
@@ -163,13 +165,13 @@ public class PeersInformation implements SnapshotPeersInformation {
 
     public Optional<Peer> getBestOrEqualPeer() {
         return getTrustedPeers()
-                .filter(e -> isMyDifficultyLowerThan(e.getKey(), false))
+                .filter(e -> isMyDifficultyLowerThan(e.getValue(), false))
                 .max(this.peerComparator)
                 .map(Map.Entry::getKey);
     }
 
     private Stream<Map.Entry<Peer, SyncPeerStatus>> getBestCandidatesStream() {
-        return getTrustedPeers().filter(e -> isMyDifficultyLowerThan(e.getKey(), true));
+        return getTrustedPeers().filter(e -> isMyDifficultyLowerThan(e.getValue(), true));
     }
 
     private Stream<Map.Entry<Peer, SyncPeerStatus>> getTrustedPeers() {
@@ -181,8 +183,11 @@ public class PeersInformation implements SnapshotPeersInformation {
                 .filter(e -> peerScoringManager.hasGoodReputation(e.getKey().getPeerNodeID()));
     }
 
-    private boolean isMyDifficultyLowerThan(Peer peer, boolean strictLower) {
-        Status peerStatus = getPeer(peer).getStatus();
+    private boolean isMyDifficultyLowerThan(SyncPeerStatus syncPeerStatus, boolean strictLower) {
+        if (syncPeerStatus == null) {
+            return false;
+        }
+        Status peerStatus = syncPeerStatus.getStatus();
         if (peerStatus == null) {
             return false;
         }
@@ -227,8 +232,21 @@ public class PeersInformation implements SnapshotPeersInformation {
 
     public SyncPeerStatus registerPeer(Peer peer) {
         SyncPeerStatus peerStatus = new SyncPeerStatus();
+        peerStatuses.remove(peer);
         peerStatuses.put(peer, peerStatus);
         return peerStatus;
+    }
+
+    private void replaceStalePeerKey(Peer peer, SyncPeerStatus peerStatus) {
+        for (Map.Entry<Peer, SyncPeerStatus> entry : peerStatuses.entrySet()) {
+            if (entry.getValue() == peerStatus) {
+                if (entry.getKey() != peer && entry.getKey().equals(peer)
+                        && peerStatuses.remove(peer, peerStatus)) {
+                    peerStatuses.put(peer, peerStatus);
+                }
+                break;
+            }
+        }
     }
 
     public void cleanExpired() {
@@ -236,7 +254,8 @@ public class PeersInformation implements SnapshotPeersInformation {
     }
 
     private boolean peerNotExpired(SyncPeerStatus peer) {
-        return !peer.isExpired(syncConfiguration.getExpirationTimePeerStatus());
+        Duration expirationTime = syncConfiguration.getExpirationTimePeerStatus();
+        return expirationTime == null || !peer.isExpired(expirationTime);
     }
 
     private int comparePeerFailInstant(

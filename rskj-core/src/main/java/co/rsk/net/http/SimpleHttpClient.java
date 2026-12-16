@@ -44,7 +44,7 @@ public class SimpleHttpClient {
         StringBuilder response = new StringBuilder();
         HttpURLConnection conn = null;
         try {
-            conn = (HttpURLConnection) new URL(targetUrl).openConnection();
+            conn = openConnection(targetUrl);
             conn.setRequestMethod(GET_METHOD);
             conn.setConnectTimeout(timeoutMillis);
             conn.setReadTimeout(timeoutMillis);
@@ -77,6 +77,10 @@ public class SimpleHttpClient {
         }
 
         return response.toString();
+    }
+
+    HttpURLConnection openConnection(String targetUrl) throws IOException {
+        return (HttpURLConnection) new URL(targetUrl).openConnection();
     }
 
     private static void closeQuietly(InputStream stream) {

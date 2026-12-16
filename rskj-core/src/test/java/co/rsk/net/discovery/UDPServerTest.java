@@ -208,7 +208,40 @@ class UDPServerTest {
 
             assertEquals(1, groups.constructed().size());
             verify(groups.constructed().get(0)).shutdownGracefully();
-            verify(shutdownFuture).sync();
+            verify(shutdownFuture).awaitUninterruptibly();
+        }
+    }
+
+    @Test
+    void interruptedBindRestoresInterruptFlagAndAwaitsShutdownUninterruptibly() throws InterruptedException {
+        @SuppressWarnings("unchecked")
+        Function<Runnable, Thread> threadFactory = mock(Function.class);
+        ArgumentCaptor<Runnable> runnableCaptor = ArgumentCaptor.forClass(Runnable.class);
+        Thread thread = mock(Thread.class);
+        doReturn(thread).when(threadFactory).apply(runnableCaptor.capture());
+
+        ChannelFuture bindFuture = mock(ChannelFuture.class);
+        when(bindFuture.sync()).thenThrow(new InterruptedException("interrupted bind"));
+        Future<?> shutdownFuture = mock(Future.class);
+
+        try (MockedConstruction<NioEventLoopGroup> groups = mockConstruction(NioEventLoopGroup.class,
+                (group, context) -> doReturn(shutdownFuture).when(group).shutdownGracefully());
+             MockedConstruction<Bootstrap> ignored = mockConstruction(Bootstrap.class,
+                     withSettings().defaultAnswer(RETURNS_SELF),
+                     (bootstrap, context) -> when(bootstrap.bind(HOST, PORT_1)).thenReturn(bindFuture))) {
+            UDPServer udpServer = new UDPServer(HOST, PORT_1, mock(PeerExplorer.class), threadFactory);
+            udpServer.start();
+
+            Runnable serverTask = runnableCaptor.getValue();
+            PeerDiscoveryException ex = Assertions.assertThrows(PeerDiscoveryException.class, serverTask::run);
+
+            Assertions.assertInstanceOf(InterruptedException.class, ex.getCause());
+            assertTrue(Thread.interrupted());
+            assertEquals(1, groups.constructed().size());
+            verify(groups.constructed().get(0)).shutdownGracefully();
+            verify(shutdownFuture).awaitUninterruptibly();
+        } finally {
+            Thread.interrupted();
         }
     }
 

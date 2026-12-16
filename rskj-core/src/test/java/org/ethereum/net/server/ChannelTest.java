@@ -1,15 +1,22 @@
 package org.ethereum.net.server;
 
 import co.rsk.net.eth.RskWireProtocol;
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.ByteBufAllocator;
+import io.netty.buffer.Unpooled;
+import io.netty.channel.ChannelHandlerContext;
 import org.ethereum.net.MessageQueue;
 import org.ethereum.net.NodeManager;
 import org.ethereum.net.eth.message.Eth62MessageFactory;
 import org.ethereum.net.message.StaticMessages;
+import org.ethereum.net.p2p.HelloMessage;
+import org.ethereum.net.rlpx.FrameCodec;
 import org.ethereum.net.rlpx.MessageCodec;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 
@@ -90,5 +97,25 @@ class ChannelTest {
         target.setInetSocketAddress(inetSocketAddress);
 
         Assertions.assertEquals(inetAddress, target.getAddress());
+    }
+
+    @Test
+    void sendHelloMessageReleasesBufferWhenFrameEncodingFails() throws IOException {
+        HelloMessage helloMessage = mock(HelloMessage.class);
+        when(helloMessage.getEncoded()).thenReturn(new byte[]{1, 2, 3});
+        when(staticMessages.createHelloMessage("00")).thenReturn(helloMessage);
+
+        ByteBuf allocated = Unpooled.buffer(16);
+        ByteBufAllocator allocator = mock(ByteBufAllocator.class);
+        when(allocator.buffer()).thenReturn(allocated);
+        ChannelHandlerContext ctx = mock(ChannelHandlerContext.class);
+        when(ctx.alloc()).thenReturn(allocator);
+
+        FrameCodec frameCodec = mock(FrameCodec.class);
+        doThrow(new IOException("frame failure")).when(frameCodec).writeFrame(any(), eq(allocated));
+
+        Assertions.assertThrows(IOException.class, () -> target.sendHelloMessage(ctx, frameCodec, "00", null));
+        Assertions.assertEquals(0, allocated.refCnt());
+        verify(ctx, never()).writeAndFlush(any());
     }
 }

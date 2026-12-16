@@ -57,13 +57,19 @@ public class MessageQueue {
     private static final Logger logger = LoggerFactory.getLogger("net");
     private static final PanicProcessor panicProcessor = new PanicProcessor();
 
-    private static final ScheduledExecutorService timer = Executors.newScheduledThreadPool(4, new ThreadFactory() {
-        private AtomicInteger cnt = new AtomicInteger(0);
+    private static final ScheduledExecutorService timer = createTimer();
 
-        public Thread newThread(Runnable r) {
-            return new Thread(r, "MessageQueueTimer-" + cnt.getAndIncrement());
-        }
-    });
+    private static ScheduledExecutorService createTimer() {
+        ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(4, new ThreadFactory() {
+            private AtomicInteger cnt = new AtomicInteger(0);
+
+            public Thread newThread(Runnable r) {
+                return new Thread(r, "MessageQueueTimer-" + cnt.getAndIncrement());
+            }
+        });
+        executor.setRemoveOnCancelPolicy(true);
+        return executor;
+    }
 
     private Queue<MessageRoundtrip> requestQueue = new LinkedBlockingQueue<>();
     private Queue<MessageRoundtrip> respondQueue = new LinkedBlockingQueue<>();
@@ -77,6 +83,7 @@ public class MessageQueue {
     }
 
     public void activate(ChannelHandlerContext ctx) {
+        close();
         this.ctx = ctx;
         timerTask = timer.scheduleAtFixedRate(new Runnable() {
             public void run() {
@@ -175,6 +182,7 @@ public class MessageQueue {
     public void close() {
         if (timerTask != null) {
             timerTask.cancel(false);
+            timerTask = null;
         }
     }
 }

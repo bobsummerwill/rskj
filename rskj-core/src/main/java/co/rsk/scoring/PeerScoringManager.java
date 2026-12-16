@@ -296,9 +296,9 @@ public class PeerScoringManager {
     public void clearPeerScoring(InetAddress address) {
         synchronized (accessLock) {
             if (this.peersByAddress.remove(address) != null) {
-                logger.debug("Address {} scoring correctly cleared", address.getHostName());
+                logger.debug("Address {} scoring correctly cleared", address.getHostAddress());
             } else {
-                logger.debug("Could not clear address {} scoring", address.getHostName());
+                logger.debug("Could not clear address {} scoring", address.getHostAddress());
             }
         }
     }

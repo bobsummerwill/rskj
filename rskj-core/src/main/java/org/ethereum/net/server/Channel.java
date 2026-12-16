@@ -122,7 +122,15 @@ public class Channel implements Peer {
         byte[] payload = helloMessage.getEncoded();
 
         ByteBuf byteBufMsg = ctx.alloc().buffer();
-        frameCodec.writeFrame(new FrameCodec.Frame(helloMessage.getCode(), payload), byteBufMsg);
+        boolean transferred = false;
+        try {
+            frameCodec.writeFrame(new FrameCodec.Frame(helloMessage.getCode(), payload), byteBufMsg);
+            transferred = true;
+        } finally {
+            if (!transferred) {
+                byteBufMsg.release();
+            }
+        }
         ctx.writeAndFlush(byteBufMsg).sync();
 
         if (logger.isInfoEnabled()) {
