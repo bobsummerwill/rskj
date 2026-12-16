@@ -63,6 +63,7 @@ public class MessageQueue {
         ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(4, new ThreadFactory() {
             private AtomicInteger cnt = new AtomicInteger(0);
 
+            @Override
             public Thread newThread(Runnable r) {
                 return new Thread(r, "MessageQueueTimer-" + cnt.getAndIncrement());
             }
