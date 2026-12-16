@@ -148,7 +148,7 @@ public class SyncProcessor implements SyncEventsHandler {
 
         long messageId = message.getId();
         MessageType messageType = message.getMessageType();
-        if (isPending(messageId, messageType)) {
+        if (isPending(messageId, messageType, peer)) {
             removePendingMessage(messageId, messageType);
             syncState.newSkeleton(message.getBlockIdentifiers(), peer);
         } else {
@@ -460,7 +460,8 @@ public class SyncProcessor implements SyncEventsHandler {
     private void sendMessage(Peer peer, MessageWithId message) {
         MessageType messageType = message.getResponseMessageType();
         long messageId = message.getId();
-        pendingMessages.put(messageId, new MessageInfo(messageType));
+        Peer expectedPeer = message instanceof SkeletonRequestMessage ? peer : null;
+        pendingMessages.put(messageId, new MessageInfo(messageType, expectedPeer));
         logger.trace("Pending {}@{} ADDED for {}", messageType, messageId, peer.getPeerNodeID());
         peer.sendMessage(message);
     }
@@ -517,8 +518,13 @@ public class SyncProcessor implements SyncEventsHandler {
     }
 
     private boolean isPending(long messageId, MessageType messageType) {
+        return isPending(messageId, messageType, null);
+    }
+
+    private boolean isPending(long messageId, MessageType messageType, @Nullable Peer peer) {
         MessageInfo messageInfo = pendingMessages.get(messageId);
-        return messageInfo != null && messageInfo.type == messageType;
+        return messageInfo != null && messageInfo.type == messageType
+                && (messageInfo.expectedPeer == null || messageInfo.expectedPeer.equals(peer));
     }
 
     private void removePendingMessage(long messageId, MessageType messageType) {
@@ -551,9 +557,15 @@ public class SyncProcessor implements SyncEventsHandler {
     private static class MessageInfo {
         private final MessageType type;
         private final long creationTime;
+        private final Peer expectedPeer;
 
         MessageInfo(MessageType type) {
+            this(type, null);
+        }
+
+        MessageInfo(MessageType type, @Nullable Peer expectedPeer) {
             this.type = type;
+            this.expectedPeer = expectedPeer;
             this.creationTime = System.currentTimeMillis();
         }
 

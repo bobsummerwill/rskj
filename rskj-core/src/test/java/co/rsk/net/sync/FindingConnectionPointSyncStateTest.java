@@ -21,6 +21,7 @@ package co.rsk.net.sync;
 import co.rsk.net.NodeID;
 import co.rsk.net.Peer;
 import co.rsk.scoring.EventType;
+import org.ethereum.core.Block;
 import org.ethereum.db.BlockStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -33,8 +34,6 @@ import static org.mockito.Mockito.*;
 
 
 class FindingConnectionPointSyncStateTest {
-
-    // TODO Test other logic
 
     private SyncConfiguration syncConfiguration;
     private SyncEventsHandler syncEventsHandler;
@@ -53,8 +52,41 @@ class FindingConnectionPointSyncStateTest {
     }
 
     @Test
-    void noConnectionPoint() {
-        when(blockStore.getMinNumber()).thenReturn(0L);
+    void unknownTipFallsBackToCommonAncestorSearch() {
+        when(blockStore.getMaxNumber()).thenReturn(30L);
+        FindingConnectionPointSyncState state = new FindingConnectionPointSyncState(
+                syncConfiguration, syncEventsHandler, blockStore, peer, 100L);
+
+        state.onEnter();
+        verify(syncEventsHandler).sendBlockHashRequest(peer, 30);
+        state.newConnectionPointData(new byte[32]);
+
+        verify(syncEventsHandler).sendBlockHashRequest(peer, 50);
+        state.newConnectionPointData(new byte[32]);
+        verify(syncEventsHandler).sendBlockHashRequest(peer, 25);
+        verify(syncEventsHandler, never()).startDownloadingSkeleton(anyLong(), any());
+    }
+
+    @Test
+    void knownBlockAtAnotherHeightCannotConfirmTheTip() {
+        when(blockStore.getMaxNumber()).thenReturn(30L);
+        Block otherBlock = mock(Block.class);
+        when(otherBlock.getNumber()).thenReturn(29L);
+        when(blockStore.getBlockByHash(any())).thenReturn(otherBlock);
+        FindingConnectionPointSyncState state = new FindingConnectionPointSyncState(
+                syncConfiguration, syncEventsHandler, blockStore, peer, 100L);
+
+        state.onEnter();
+        state.newConnectionPointData(new byte[32]);
+
+        verify(syncEventsHandler).sendBlockHashRequest(peer, 50);
+        verify(syncEventsHandler, never()).startDownloadingSkeleton(anyLong(), any());
+    }
+
+    @Test
+    void shorterPeerWithNoCommonBlockInLocalRange() {
+        when(blockStore.getMinNumber()).thenReturn(2L);
+        when(blockStore.getMaxNumber()).thenReturn(12L);
         FindingConnectionPointSyncState target =
                 new FindingConnectionPointSyncState(
                         SyncConfiguration.IMMEDIATE_FOR_TESTING,
@@ -65,6 +97,7 @@ class FindingConnectionPointSyncStateTest {
         when(blockStore.isBlockExist(any())).thenReturn(false);
 
         target.onEnter();
+        verify(syncEventsHandler).sendBlockHashRequest(peer, 6);
         for(int i = 0; i < 4; i++) {
             target.newConnectionPointData(new byte[32]);
         }

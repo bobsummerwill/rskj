@@ -24,6 +24,7 @@ import org.ethereum.datasource.HashMapDB;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Optional;
@@ -136,6 +137,25 @@ class TrieStoreImplTest {
         verify(map, times(1)).put(trie.getValueHash().getBytes(), trie.getValue());
         verify(map, times(0)).get(trie.getHash().getBytes());
         verifyNoMoreInteractions(map);
+    }
+
+    @Test
+    void save_embeddedLeavesStoreLongValuesWithoutHashingLeafMessages() {
+        Trie trie = new Trie(store)
+                .put(new byte[]{0}, "abc".getBytes(StandardCharsets.US_ASCII))
+                .put(new byte[]{1}, new byte[33]);
+        Keccak256 root = new Keccak256("c4b333da97b9661019b9323af605ba271832acda24d350f343ccf8391c0897d0");
+        Assertions.assertEquals(root, trie.getHash());
+
+        try (MockedStatic<Keccak256Helper> hashing = mockStatic(Keccak256Helper.class, CALLS_REAL_METHODS)) {
+            store.save(trie);
+            hashing.verifyNoInteractions();
+        }
+
+        Assertions.assertEquals(2, map.keys().size());
+        Trie loaded = store.retrieve(root.getBytes()).orElseThrow();
+        assertArrayEquals("abc".getBytes(StandardCharsets.US_ASCII), loaded.get(new byte[]{0}));
+        assertArrayEquals(new byte[33], loaded.get(new byte[]{1}));
     }
 
     @Test

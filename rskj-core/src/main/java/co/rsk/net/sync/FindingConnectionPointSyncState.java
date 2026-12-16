@@ -18,6 +18,7 @@
 package co.rsk.net.sync;
 
 import co.rsk.net.Peer;
+import org.ethereum.core.Block;
 import org.ethereum.db.BlockStore;
 
 import java.util.Optional;
@@ -26,6 +27,8 @@ public class FindingConnectionPointSyncState extends BaseSelectedPeerSyncState {
 
     private final BlockStore blockStore;
     private final ConnectionPointFinder connectionPointFinder;
+    private final long localHeight;
+    private boolean probingLocalHeight;
 
     public FindingConnectionPointSyncState(SyncConfiguration syncConfiguration,
                                            SyncEventsHandler syncEventsHandler,
@@ -36,6 +39,8 @@ public class FindingConnectionPointSyncState extends BaseSelectedPeerSyncState {
         long minNumber = blockStore.getMinNumber();
 
         this.blockStore = blockStore;
+        this.localHeight = blockStore.getMaxNumber();
+        this.probingLocalHeight = localHeight >= minNumber && localHeight < peerBestBlockNumber;
         this.connectionPointFinder = new ConnectionPointFinder(
                 minNumber,
                 peerBestBlockNumber);
@@ -43,6 +48,20 @@ public class FindingConnectionPointSyncState extends BaseSelectedPeerSyncState {
 
     @Override
     public void newConnectionPointData(byte[] hash) {
+        if (probingLocalHeight) {
+            probingLocalHeight = false;
+            Block block = blockStore.getBlockByHash(hash);
+            if (block != null && block.getNumber() == localHeight) {
+                syncEventsHandler.startDownloadingSkeleton(localHeight, selectedPeer);
+                return;
+            }
+
+            // A fork or a mismatched response still needs the regular common-ancestor search.
+            resetTimeElapsed();
+            trySendRequest();
+            return;
+        }
+
         boolean knownBlock = isKnownBlock(hash);
         Optional<Long> cp = connectionPointFinder.getConnectionPoint();
         if (cp.isPresent()) {
@@ -81,6 +100,13 @@ public class FindingConnectionPointSyncState extends BaseSelectedPeerSyncState {
 
     @Override
     public void onEnter() {
-        trySendRequest();
+        if (!probingLocalHeight) {
+            trySendRequest();
+        } else if (localHeight == 0) {
+            // Genesis is the only possible connection point and peers do not serve its hash.
+            syncEventsHandler.startDownloadingSkeleton(0, selectedPeer);
+        } else {
+            syncEventsHandler.sendBlockHashRequest(selectedPeer, localHeight);
+        }
     }
 }

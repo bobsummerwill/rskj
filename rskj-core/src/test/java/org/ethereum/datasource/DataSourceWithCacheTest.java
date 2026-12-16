@@ -63,6 +63,39 @@ class DataSourceWithCacheTest {
     }
 
     @Test
+    void emptyValuesAndCachedMissesShouldStayDistinctAcrossFlush() {
+        byte[] stored = {1};
+        byte[] missing = {2};
+        dataSourceWithCache.put(stored, new byte[0]);
+        assertArrayEquals(new byte[0], dataSourceWithCache.get(stored));
+        assertNull(dataSourceWithCache.get(missing));
+
+        dataSourceWithCache.flush();
+
+        assertArrayEquals(new byte[0], dataSourceWithCache.get(stored));
+        assertNull(dataSourceWithCache.get(missing));
+        verify(baseDataSource, never()).get(stored);
+        verify(baseDataSource).get(missing);
+    }
+
+    @Test
+    void failedWriteOnlyBatchShouldRemainReadableAndRetryable() {
+        byte[] key = {1};
+        byte[] value = {2};
+        dataSourceWithCache.put(key, value);
+        doThrow(new IllegalStateException("write failed")).doCallRealMethod()
+                .when(baseDataSource).updateBatch(anyMap(), anySet());
+
+        assertThrows(IllegalStateException.class, dataSourceWithCache::flush);
+        assertNull(baseDataSource.get(key));
+        assertArrayEquals(value, dataSourceWithCache.get(key));
+
+        dataSourceWithCache.flush();
+        assertArrayEquals(value, baseDataSource.get(key));
+        assertArrayEquals(value, dataSourceWithCache.get(key));
+    }
+
+    @Test
     void getAfterModification() {
         byte[] randomKey = TestUtils.generateBytes(DataSourceWithCacheTest.class,"randomKey", 20);
         byte[] randomValue = TestUtils.generateBytes(DataSourceWithCacheTest.class,"randomValue", 20);

@@ -109,6 +109,33 @@ class ECKeyTest {
     }
 
     @Test
+    void repeatedCompressedKeyShouldKeepItsPointAndIsolateMutableAddresses() {
+        byte[] encoded = compressedPubKey.clone();
+        ECKey first = ECKey.fromPublicOnly(encoded);
+        encoded[0] = 0x02;
+        byte[] firstAddress = first.getAddress();
+
+        ECKey repeated = ECKey.fromPublicOnly(compressedPubKey);
+
+        assertNotSame(first, repeated);
+        assertNotSame(firstAddress, repeated.getAddress());
+        assertArrayEquals(Hex.decode(address), firstAddress);
+        assertSame(first.getPubKeyPoint(), repeated.getPubKeyPoint());
+        assertTrue(repeated.isPubKeyOnly());
+        assertArrayEquals(pubKey, repeated.getPubKey());
+        assertArrayEquals(Hex.decode(address), repeated.getAddress());
+        assertArrayEquals(encoded, ECKey.fromPublicOnly(encoded).getPubKey(true));
+    }
+
+    @Test
+    void invalidCompressedPointShouldFailOnEveryDecode() {
+        byte[] outsideField = Hex.decode("02ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
+
+        assertThrows(IllegalArgumentException.class, () -> ECKey.fromPublicOnly(outsideField));
+        assertThrows(IllegalArgumentException.class, () -> ECKey.fromPublicOnly(outsideField.clone()));
+    }
+
+    @Test
     void testGetAddress() {
         ECKey key = ECKey.fromPublicOnly(pubKey);
         assertArrayEquals(Hex.decode(address), key.getAddress());

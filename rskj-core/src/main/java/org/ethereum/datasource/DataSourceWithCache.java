@@ -36,6 +36,8 @@ import java.util.stream.Stream;
 public class DataSourceWithCache implements KeyValueDataSource {
 
     private static final Logger logger = LoggerFactory.getLogger("datasourcewithcache");
+    // Null is a cached miss or a pending deletion. Only this private instance means no entry.
+    private static final byte[] NOT_CACHED = new byte[0];
 
     private final int cacheSize;
     private final KeyValueDataSource base;
@@ -75,12 +77,14 @@ public class DataSourceWithCache implements KeyValueDataSource {
         this.lock.readLock().lock();
 
         try {
-            if (committedCache.containsKey(wrappedKey)) {
-                return committedCache.get(wrappedKey);
+            value = committedCache.getOrDefault(wrappedKey, NOT_CACHED);
+            if (value != NOT_CACHED) {
+                return value;
             }
 
-            if (uncommittedCache.containsKey(wrappedKey)) {
-                return uncommittedCache.get(wrappedKey);
+            value = uncommittedCache.getOrDefault(wrappedKey, NOT_CACHED);
+            if (value != NOT_CACHED) {
+                return value;
             }
 
             value = base.get(key);
@@ -230,21 +234,12 @@ public class DataSourceWithCache implements KeyValueDataSource {
 
     @Override
     public void flush() {
-        Map<ByteArrayWrapper, byte[]> uncommittedBatch = new LinkedHashMap<>();
-
         this.lock.writeLock().lock();
 
         try {
             long saveTime = System.nanoTime();
 
-            this.uncommittedCache.forEach((key, value) -> {
-                if (value != null) {
-                    uncommittedBatch.put(key, value);
-                }
-            });
-
-            Set<ByteArrayWrapper> uncommittedKeysToRemove = uncommittedCache.entrySet().stream().filter(e -> e.getValue() == null).map(Map.Entry::getKey).collect(Collectors.toSet());
-            base.updateBatch(uncommittedBatch, uncommittedKeysToRemove);
+            writePendingBatch();
             committedCache.putAll(uncommittedCache);
             uncommittedCache.clear();
 
@@ -257,6 +252,25 @@ public class DataSourceWithCache implements KeyValueDataSource {
         } finally {
             this.lock.writeLock().unlock();
         }
+    }
+
+    private void writePendingBatch() {
+        // The write lock keeps the map stable for the entire synchronous batch.
+        if (!uncommittedCache.containsValue(null)) {
+            base.updateBatch(uncommittedCache, Collections.emptySet());
+            return;
+        }
+
+        Map<ByteArrayWrapper, byte[]> updates = new LinkedHashMap<>();
+        Set<ByteArrayWrapper> deletes = new HashSet<>();
+        uncommittedCache.forEach((key, value) -> {
+            if (value == null) {
+                deletes.add(key);
+            } else {
+                updates.put(key, value);
+            }
+        });
+        base.updateBatch(updates, deletes);
     }
 
     public String getName() {

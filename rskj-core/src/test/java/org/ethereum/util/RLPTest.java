@@ -30,6 +30,8 @@ import org.ethereum.net.p2p.HelloMessage;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -242,6 +244,16 @@ class RLPTest {
         String expected = "b840" + byteArr;
 
         assertEquals(expected, ByteUtil.toHexString(encodeElement(byteArray)));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1, 81", "55, b7", "56, b838", "255, b8ff", "256, b90100", "65535, b9ffff", "65536, ba010000"})
+    void encodeElementPreservesThePayloadAndMinimalLengthPrefix(int size, String prefix) {
+        String payload = "ab".repeat(size);
+        byte[] input = Hex.decode(payload);
+
+        assertArrayEquals(Hex.decode(prefix + payload), encodeElement(input));
+        assertArrayEquals(Hex.decode(payload), input);
     }
 
     @Test

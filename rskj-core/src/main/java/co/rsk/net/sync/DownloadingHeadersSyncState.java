@@ -19,7 +19,9 @@ package co.rsk.net.sync;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -63,13 +65,37 @@ public class DownloadingHeadersSyncState extends BaseSelectedPeerSyncState {
         this.blockParentValidationRule = blockParentValidationRule;
         this.blockHeaderValidationRule = blockHeaderValidationRule;
         this.pendingHeaders = new ArrayList<>();
-        this.skeletons = skeletons;
+        this.skeletons = new HashMap<>(skeletons);
         this.chunksDownloadHelper = new ChunksDownloadHelper(
                 syncConfiguration,
                 skeletons.get(selectedPeer),
                 connectionPoint);
         this.pendingHeadersByHash = new ConcurrentHashMap<>();
         mainchainView.setPendingHeaders(pendingHeadersByHash);
+    }
+
+    @Override
+    public void newSkeleton(List<BlockIdentifier> skeleton, Peer peer) {
+        if (skeletons.containsKey(peer)) {
+            return;
+        }
+
+        // Body scheduling assumes a peer can serve every earlier chunk in its segment.
+        List<BlockIdentifier> selected = skeletons.get(selectedPeer);
+        int commonSize = 0;
+        int limit = Math.min(selected.size(), skeleton.size());
+        while (commonSize < limit && commonSize <= syncConfiguration.getMaxSkeletonChunks()) {
+            BlockIdentifier reference = selected.get(commonSize);
+            BlockIdentifier candidate = skeleton.get(commonSize);
+            if (reference.getNumber() != candidate.getNumber() || !Arrays.equals(reference.getHash(), candidate.getHash())) {
+                break;
+            }
+            commonSize++;
+        }
+
+        if (commonSize >= 2) {
+            skeletons.put(peer, selected.subList(0, commonSize));
+        }
     }
 
     @Override

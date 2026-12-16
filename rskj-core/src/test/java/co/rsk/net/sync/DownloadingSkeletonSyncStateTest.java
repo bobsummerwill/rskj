@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Test;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.util.List;
 
 import static org.mockito.Mockito.*;
 import static org.mockito.Mockito.when;
@@ -48,6 +49,32 @@ class DownloadingSkeletonSyncStateTest {
         NodeID nodeID = mock(NodeID.class);
         when(selectedPeer.getPeerNodeID()).thenReturn(nodeID);
         when(selectedPeer.getAddress()).thenReturn(InetAddress.getByName("127.0.0.1"));
+    }
+
+    @Test
+    void noSkeletonArrivesBeforeTimeout() {
+        when(peersInformation.getBestPeerCandidates()).thenReturn(List.of(selectedPeer));
+        DownloadingSkeletonSyncState state = new DownloadingSkeletonSyncState(
+                syncConfiguration, syncEventsHandler, peersInformation, selectedPeer, 0);
+
+        state.onEnter();
+        state.tick(syncConfiguration.getTimeoutWaitingRequest());
+
+        verify(peersInformation).reportEventToPeerScoring(selectedPeer, EventType.TIMEOUT_MESSAGE,
+                "Timeout waiting skeleton on {}", DownloadingSkeletonSyncState.class);
+        verify(syncEventsHandler).stopSyncing();
+    }
+
+    @Test
+    void invalidFirstSkeletonStopsSyncing() {
+        DownloadingSkeletonSyncState state = new DownloadingSkeletonSyncState(
+                syncConfiguration, syncEventsHandler, peersInformation, selectedPeer, 0);
+
+        state.newSkeleton(List.of(), selectedPeer);
+
+        verify(peersInformation).reportEventToPeerScoring(selectedPeer, EventType.INVALID_MESSAGE,
+                "Invalid skeleton received on {}", DownloadingSkeletonSyncState.class);
+        verify(syncEventsHandler).stopSyncing();
     }
 
     @Test

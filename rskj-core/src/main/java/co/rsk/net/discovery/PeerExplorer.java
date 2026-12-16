@@ -237,7 +237,7 @@ public class PeerExplorer {
                         "address: [{}/{}], " +
                         "nodeId: [{}], " +
                         "connectedNode: [{}]"
-                , address.getHostName(), address.getPort(), message.getNodeId(), connectedNode);
+                , address.getHostString(), address.getPort(), message.getNodeId(), connectedNode);
 
         if (connectedNode == null) {
             this.sendPing(address, 1);
@@ -253,7 +253,7 @@ public class PeerExplorer {
                         "address: [{}/{}], " +
                         "messageId: [{}], " +
                         "request: [{}]"
-                , pongAddress.getHostName(), pongAddress.getPort(), message.getMessageId(), request);
+                , pongAddress.getHostString(), pongAddress.getPort(), message.getMessageId(), request);
 
         if (request != null && request.validateMessageResponse(pongAddress, message)) {
             this.pendingPingRequests.remove(message.getMessageId());
@@ -292,7 +292,7 @@ public class PeerExplorer {
                             "nodesCount: [{}], " +
                             "nodes: [{}], " +
                             "connectedNode: [{}]",
-                    connectedNode.getHexId(), neighborsResponseAddress.getHostName(), neighborsResponseAddress.getPort(), message.getNodeId(),
+                    connectedNode.getHexId(), neighborsResponseAddress.getHostString(), neighborsResponseAddress.getPort(), message.getNodeId(),
                     message.getMessageId(), message.countNodes(), message.getNodes(), connectedNode);
 
             PeerDiscoveryRequest request = this.pendingFindNodeRequests.remove(message.getMessageId());
@@ -321,7 +321,7 @@ public class PeerExplorer {
         PingPeerMessage nodeMessage = checkPendingPeerToAddress(nodeAddress);
 
         if (nodeMessage != null) {
-            logger.trace("sendPing - No ping message has been sent to address: [{}/{}], as there's pending one", nodeAddress.getHostName(), nodeAddress.getPort());
+            logger.trace("sendPing - Reusing pending ping [{}]", nodeMessage.getMessageId());
 
             return nodeMessage;
         }
@@ -337,7 +337,7 @@ public class PeerExplorer {
                         "address: [{}/{}], " +
                         "attempt: [{}], " +
                         "nodeMessage: [{}]"
-                , nodeAddress.getHostName(), nodeAddress.getPort(), attempt, nodeMessage);
+                , nodeAddress.getHostString(), nodeAddress.getPort(), attempt, nodeMessage);
 
         udpChannel.write(new DiscoveryEvent(nodeMessage, nodeAddress));
 
@@ -378,7 +378,7 @@ public class PeerExplorer {
                         "address: [{}/{}], " +
                         "messageId: [{}], " +
                         "pongPeerMessage: [{}]"
-                , nodeAddress.getHostName(), nodeAddress.getPort(), message.getMessageId(), pongPeerMessage);
+                , nodeAddress.getHostString(), nodeAddress.getPort(), message.getMessageId(), pongPeerMessage);
 
         udpChannel.write(new DiscoveryEvent(pongPeerMessage, nodeAddress));
 
@@ -400,7 +400,7 @@ public class PeerExplorer {
                         "address: [{}/{}], " +
                         "findNodePeerMessage: [{}], " +
                         "request: [{}]"
-                , nodeAddress.getHostName(), nodeAddress.getPort(), findNodePeerMessage, request);
+                , nodeAddress.getHostString(), nodeAddress.getPort(), findNodePeerMessage, request);
 
         pendingFindNodeRequests.put(findNodePeerMessage.getMessageId(), request);
 
@@ -417,7 +417,7 @@ public class PeerExplorer {
                         "nodes: [{}], " +
                         "nodesToSend: [{}], " +
                         "sendNodesMessage: [{}]"
-                , nodeAddress.getHostName(), nodeAddress.getPort(), id, nodes, nodesToSend, sendNodesMessage);
+                , nodeAddress.getHostString(), nodeAddress.getPort(), id, nodes, nodesToSend, sendNodesMessage);
 
         udpChannel.write(new DiscoveryEvent(sendNodesMessage, nodeAddress));
 

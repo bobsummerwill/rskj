@@ -66,6 +66,8 @@ public class Trie {
 
     private static final int ARITY = 2;
     private static final int MAX_EMBEDDED_NODE_SIZE_IN_BYTES = 44;
+    private static final int LEFT_EMBEDDED = 0b00000010;
+    private static final int RIGHT_EMBEDDED = 0b00000001;
     private static final String INVALID_ARITY = "Invalid arity";
 
     private static final int MESSAGE_HEADER_LENGTH = 2 + Short.BYTES * 2;
@@ -90,7 +92,9 @@ public class Trie {
     // we need to cache it, otherwise TrieConverter is prohibitively slow.
     private Keccak256 hashOrchid;
 
-    // temporary storage of encoding. Removed after save()
+    // A child initially referenced by hash can be loaded between sizing and serialization.
+    // Keep the embedding decisions made at the first sizing of this node.
+    private byte messageFlags;
     private byte[] encoded;
 
     // valueLength enables lazy long value retrieval.
@@ -263,8 +267,8 @@ public class Trie {
         boolean sharedPrefixPresent = (flags & 0b00010000) == 0b00010000;
         boolean leftNodePresent = (flags & 0b00001000) == 0b00001000;
         boolean rightNodePresent = (flags & 0b00000100) == 0b00000100;
-        boolean leftNodeEmbedded = (flags & 0b00000010) == 0b00000010;
-        boolean rightNodeEmbedded = (flags & 0b00000001) == 0b00000001;
+        boolean leftNodeEmbedded = (flags & LEFT_EMBEDDED) != 0;
+        boolean rightNodeEmbedded = (flags & RIGHT_EMBEDDED) != 0;
 
         TrieKeySlice sharedPath = SharedPathSerializer.deserialize(message, sharedPrefixPresent);
 
@@ -328,7 +332,7 @@ public class Trie {
             if (remaining != 0) {
                 value = new byte[remaining];
                 message.get(value);
-                valueHash = new Keccak256(Keccak256Helper.keccak256(value));
+                valueHash = null;
                 lvalue = new Uint24(remaining);
             } else {
                 value = null;
@@ -512,11 +516,15 @@ public class Trie {
     }
 
     public int getMessageLength() {
-        if (encoded == null) {
-            internalToMessage();
-        }
+        return encoded == null ? calculateMessageLength(getMessageFlags()) : encoded.length;
+    }
 
-        return encoded.length;
+    private int calculateMessageLength(byte flags) {
+        return 1 + SharedPathSerializer.getSerializedLength(sharedPath)
+                + left.serializedLength((flags & LEFT_EMBEDDED) != 0)
+                + right.serializedLength((flags & RIGHT_EMBEDDED) != 0)
+                + (isTerminal() ? 0 : getChildrenSize().getSizeInBytes())
+                + (hasLongValue() ? Keccak256Helper.DEFAULT_SIZE_BYTES + Uint24.BYTES : valueLength.intValue());
     }
 
     /**
@@ -582,8 +590,6 @@ public class Trie {
         return buffer.array();
     }
 
-    // This method should only be called DURING save(). It should not be called in other places
-    // because it will expand the node encoding in a memory cache that is ONLY removed after save()
     public boolean isEmbeddable() {
         return isTerminal() && getMessageLength() <= MAX_EMBEDDED_NODE_SIZE_IN_BYTES;
     }
@@ -674,29 +680,21 @@ public class Trie {
         return node.find(key.slice(commonPathLength + 1, key.length()));
     }
 
-    private void internalToMessage() {
-        Uint24 lvalue = this.valueLength;
-        boolean hasLongVal = this.hasLongValue();
+    private byte getMessageFlags() {
+        if (messageFlags != 0) {
+            return messageFlags;
+        }
 
-        SharedPathSerializer sharedPathSerializer = new SharedPathSerializer(this.sharedPath);
-        VarInt childrenSize = getChildrenSize();
-
-        ByteBuffer buffer = ByteBuffer.allocate(
-                1 + // flags
-                        sharedPathSerializer.serializedLength() +
-                        this.left.serializedLength() +
-                        this.right.serializedLength() +
-                        (this.isTerminal() ? 0 : childrenSize.getSizeInBytes()) +
-                        (hasLongVal ? Keccak256Helper.DEFAULT_SIZE_BYTES + Uint24.BYTES : lvalue.intValue())
-        );
+        // Orchid nodes lack a stored subtree size. Resolve their children before selecting the flags.
+        getChildrenSize();
 
         // current serialization version: 01
         byte flags = 0b01000000;
-        if (hasLongVal) {
+        if (hasLongValue()) {
             flags = (byte) (flags | 0b00100000);
         }
 
-        if (sharedPathSerializer.isPresent()) {
+        if (SharedPathSerializer.isPresent(sharedPath)) {
             flags = (byte) (flags | 0b00010000);
         }
 
@@ -709,30 +707,34 @@ public class Trie {
         }
 
         if (this.left.isEmbeddable()) {
-            flags = (byte) (flags | 0b00000010);
+            flags = (byte) (flags | LEFT_EMBEDDED);
         }
 
         if (this.right.isEmbeddable()) {
-            flags = (byte) (flags | 0b00000001);
+            flags = (byte) (flags | RIGHT_EMBEDDED);
         }
 
+        messageFlags = flags;
+        return flags;
+    }
+
+    private void internalToMessage() {
+        byte flags = getMessageFlags();
+        ByteBuffer buffer = ByteBuffer.allocate(calculateMessageLength(flags));
         buffer.put(flags);
+        SharedPathSerializer.serializeInto(sharedPath, buffer);
+        left.serializeInto(buffer, (flags & LEFT_EMBEDDED) != 0);
+        right.serializeInto(buffer, (flags & RIGHT_EMBEDDED) != 0);
 
-        sharedPathSerializer.serializeInto(buffer);
-
-        this.left.serializeInto(buffer);
-
-        this.right.serializeInto(buffer);
-
-        if (!this.isTerminal()) {
-            buffer.put(childrenSize.encode());
+        if (!isTerminal()) {
+            buffer.put(getChildrenSize().encode());
         }
 
-        if (hasLongVal) {
-            buffer.put(this.getValueHash().getBytes());
-            buffer.put(lvalue.encode());
-        } else if (lvalue.compareTo(Uint24.ZERO) > 0) {
-            buffer.put(this.getValue());
+        if (hasLongValue()) {
+            buffer.put(getValueHash().getBytes());
+            buffer.put(valueLength.encode());
+        } else if (valueLength.compareTo(Uint24.ZERO) > 0) {
+            buffer.put(getValue());
         }
 
         encoded = buffer.array();
@@ -993,10 +995,6 @@ public class Trie {
 
     /**
      * @return the tree size in bytes as specified in RSKIP107
-     *
-     * This method will EXPAND internal encoding caches without removing them afterwards.
-     * It shouldn't be called from outside. It's still public for NodeReference call
-     *
      */
     public VarInt getChildrenSize() {
         if (childrenSize == null) {

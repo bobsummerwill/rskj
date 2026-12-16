@@ -34,6 +34,7 @@ package org.ethereum.crypto;
  * limitations under the License.
  */
 
+import co.rsk.util.MaxSizeHashMap;
 import org.bouncycastle.asn1.sec.SECNamedCurves;
 import org.bouncycastle.asn1.x9.X9ECParameters;
 import org.bouncycastle.crypto.AsymmetricCipherKeyPair;
@@ -47,6 +48,7 @@ import org.bouncycastle.crypto.signers.HMacDSAKCalculator;
 import org.bouncycastle.math.ec.ECPoint;
 import org.bouncycastle.util.BigIntegers;
 import org.ethereum.crypto.signature.Secp256k1;
+import org.ethereum.db.ByteArrayWrapper;
 import org.ethereum.util.ByteUtil;
 
 import javax.annotation.Nullable;
@@ -54,6 +56,8 @@ import java.math.BigInteger;
 import java.security.SecureRandom;
 import java.security.SignatureException;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.Map;
 
 import static org.ethereum.util.ByteUtil.bigIntegerToBytes;
 
@@ -95,6 +99,9 @@ public class ECKey {
     public static final BigInteger HALF_CURVE_ORDER;
 
     private static final SecureRandom secureRandom;
+    private static final int COMPRESSED_PUBLIC_KEY_BYTES = 33;
+    private static final Map<ByteArrayWrapper, ECPoint> compressedPublicPoints =
+            Collections.synchronizedMap(new MaxSizeHashMap<>(128, true));
 
     static {
         // All clients must agree on the curve to use by agreement. Ethereum uses secp256k1.
@@ -215,7 +222,18 @@ public class ECKey {
      * @return -
      */
     public static ECKey fromPublicOnly(byte[] pub) {
-        return new ECKey(null, CURVE.getCurve().decodePoint(pub));
+        if (pub.length != COMPRESSED_PUBLIC_KEY_BYTES || !isPubKeyCanonical(pub)) {
+            return new ECKey(null, CURVE.getCurve().decodePoint(pub));
+        }
+
+        // Federation keys recur across blocks. Share only the decoded point, never a key's mutable address.
+        ByteArrayWrapper encoded = ByteUtil.wrap(pub.clone());
+        ECPoint point = compressedPublicPoints.get(encoded);
+        if (point == null) {
+            point = CURVE.getCurve().decodePoint(encoded.getData());
+            compressedPublicPoints.put(encoded, point);
+        }
+        return new ECKey(null, point);
     }
 
     /**
@@ -649,7 +667,7 @@ public class ECKey {
             }
         } else if (pubkey[0] == 0x02 || pubkey[0] == 0x03) {
             // Compressed pubkey
-            if (pubkey.length != 33) {
+            if (pubkey.length != COMPRESSED_PUBLIC_KEY_BYTES) {
                 return false;
             }
         } else {

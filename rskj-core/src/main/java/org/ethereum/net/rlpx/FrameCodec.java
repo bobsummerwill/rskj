@@ -41,6 +41,8 @@ import static org.ethereum.util.RLP.decode2OneItem;
  * Created by devrandom on 2015-04-11.
  */
 public class FrameCodec {
+    private static final int HEADER_BYTES = 32;
+
     private final StreamCipher enc;
     private final StreamCipher dec;
     private final KeccakDigest egressMac;
@@ -113,7 +115,7 @@ public class FrameCodec {
     }
 
     public void writeFrame(Frame frame, OutputStream out) throws IOException {
-        byte[] headBuffer = new byte[32];
+        byte[] headBuffer = new byte[HEADER_BYTES];
         byte[] ptype = RLP.encodeInt((int) frame.type); // FIXME encodeLong
         int totalSize = frame.size + ptype.length;
         headBuffer[0] = (byte)(totalSize >> 16);
@@ -167,12 +169,15 @@ public class FrameCodec {
     }
 
     public List<Frame> readFrames(ByteBuf buf) throws IOException {
+        if (!isHeadRead && !buf.isReadable(HEADER_BYTES)) {
+            return null;
+        }
         return readFrames(new ByteBufInputStream(buf));
     }
 
     public List<Frame> readFrames(DataInput inp) throws IOException {
         if (!isHeadRead) {
-            byte[] headBuffer = new byte[32];
+            byte[] headBuffer = new byte[HEADER_BYTES];
             try {
                 inp.readFully(headBuffer);
             } catch (EOFException e) {
@@ -203,7 +208,12 @@ public class FrameCodec {
             padding = 0;
         }
         int macSize = 16;
-        byte[] buffer = new byte[totalBodySize + padding + macSize];
+        int remainingBytes = totalBodySize + padding + macSize;
+        // Netty retries with the accumulated bytes. Allocate only when the whole frame is available.
+        if (inp instanceof ByteBufInputStream input && input.available() < remainingBytes) {
+            return null;
+        }
+        byte[] buffer = new byte[remainingBytes];
         try {
             inp.readFully(buffer);
         } catch (EOFException e) {

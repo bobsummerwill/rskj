@@ -11,6 +11,10 @@ import co.rsk.core.types.bytes.Bytes;
 import co.rsk.crypto.Keccak256;
 import co.rsk.peg.BridgeIllegalArgumentException;
 import co.rsk.peg.federation.constants.FederationConstants;
+import co.rsk.peg.federation.constants.FederationMainNetConstants;
+import co.rsk.peg.federation.constants.FederationRegTestConstants;
+import co.rsk.peg.federation.constants.FederationTestNet2Constants;
+import co.rsk.peg.federation.constants.FederationTestNetConstants;
 import co.rsk.peg.utils.BridgeEventLogger;
 import co.rsk.peg.vote.*;
 import co.rsk.util.StringUtils;
@@ -28,6 +32,8 @@ import org.slf4j.LoggerFactory;
 public class FederationSupportImpl implements FederationSupport {
 
     private static final Logger logger = LoggerFactory.getLogger(FederationSupportImpl.class);
+    private static final Map<FederationConstants, Federation> GENESIS_FEDERATION_CACHE =
+        Collections.synchronizedMap(new WeakHashMap<>());
 
     private enum StorageFederationReference { NONE, NEW, OLD, GENESIS }
 
@@ -103,27 +109,42 @@ public class FederationSupportImpl implements FederationSupport {
     }
 
     private Federation getGenesisFederation() {
+        if (isImmutableConstantsSingleton(constants)) {
+            return GENESIS_FEDERATION_CACHE.computeIfAbsent(constants, this::buildGenesisFederation);
+        }
+        return buildGenesisFederation(constants);
+    }
+
+    private static boolean isImmutableConstantsSingleton(FederationConstants federationConstants) {
+        Class<?> cls = federationConstants.getClass();
+        return cls == FederationMainNetConstants.class
+            || cls == FederationTestNetConstants.class
+            || cls == FederationTestNet2Constants.class
+            || cls == FederationRegTestConstants.class;
+    }
+
+    private Federation buildGenesisFederation(FederationConstants federationConstants) {
         long genesisFederationCreationBlockNumber = 1L;
         List<FederationMember> federationMembers = FederationMember.getFederationMembersFromKeys(
-            constants.getGenesisFederationPublicKeys()
+            federationConstants.getGenesisFederationPublicKeys()
         );
         FederationArgs federationArgs = new FederationArgs(
             federationMembers,
-            constants.getGenesisFederationCreationTime(),
+            federationConstants.getGenesisFederationCreationTime(),
             genesisFederationCreationBlockNumber,
-            constants.getBtcParams()
+            federationConstants.getBtcParams()
         );
 
-        return switch (constants.getGenesisFederationType()) {
+        return switch (federationConstants.getGenesisFederationType()) {
             case P2SH_P2WSH_ERP_FEDERATION -> FederationFactory.buildP2shP2wshErpFederation(
                 federationArgs,
-                constants.getErpFedPubKeysList(),
-                constants.getErpFedActivationDelay()
+                federationConstants.getErpFedPubKeysList(),
+                federationConstants.getErpFedActivationDelay()
             );
             case P2SH_ERP_FEDERATION -> FederationFactory.buildP2shErpFederation(
                 federationArgs,
-                constants.getErpFedPubKeysList(),
-                constants.getErpFedActivationDelay()
+                federationConstants.getErpFedPubKeysList(),
+                federationConstants.getErpFedActivationDelay()
             );
             default -> FederationFactory.buildStandardMultiSigFederation(federationArgs);
         };
@@ -163,13 +184,13 @@ public class FederationSupportImpl implements FederationSupport {
 
     @Override
     public byte[] getActiveFederatorBtcPublicKey(int index) {
-        List<BtcECKey> publicKeys = getActiveFederation().getBtcPublicKeys();
+        List<FederationMember> members = getActiveFederation().getMembers();
 
-        if (index < 0 || index >= publicKeys.size()) {
-            throw new IndexOutOfBoundsException(String.format("Federator index must be between 0 and %d", publicKeys.size() - 1));
+        if (index < 0 || index >= members.size()) {
+            throw new IndexOutOfBoundsException(String.format("Federator index must be between 0 and %d", members.size() - 1));
         }
 
-        return publicKeys.get(index).getPubKey();
+        return members.get(index).getBtcPublicKeyBytes();
     }
 
     @Override
@@ -963,7 +984,7 @@ public class FederationSupportImpl implements FederationSupport {
             );
         }
 
-        return members.get(index).getPublicKey(keyType).getPubKey(true);
+        return members.get(index).getPublicKeyBytes(keyType);
     }
 
     @Override
