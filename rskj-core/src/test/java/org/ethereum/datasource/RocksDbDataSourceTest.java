@@ -29,11 +29,15 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedConstruction;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
+import org.rocksdb.Options;
 import org.rocksdb.RocksDB;
 import org.rocksdb.RocksDBException;
 import org.rocksdb.WriteBatch;
+import org.rocksdb.WriteOptions;
 
 import java.nio.file.Path;
 import java.time.Duration;
@@ -68,9 +72,65 @@ class RocksDbDataSourceTest {
     }
 
     @Test
+    void closeReleasesDatabaseOptionsAndReopeningUsesANewHandle() {
+        Options first = TestUtils.getInternalState(dataSource, "options");
+        dataSource.close();
+        assertFalse(first.isOwningHandle());
+        assertNull(TestUtils.getInternalState(dataSource, "options"));
+        assertNull(TestUtils.getInternalState(dataSource, "db"));
+
+        dataSource.init();
+        Options second = TestUtils.getInternalState(dataSource, "options");
+        assertTrue(second.isOwningHandle());
+        assertNotSame(first, second);
+        dataSource.close();
+        assertFalse(second.isOwningHandle());
+        assertNull(TestUtils.getInternalState(dataSource, "options"));
+    }
+
+    @Test
+    void failedOpenReleasesDatabaseOptions() {
+        dataSource.close();
+        ArgumentCaptor<Options> options = ArgumentCaptor.forClass(Options.class);
+        try (MockedStatic<RocksDB> rocks = mockStatic(RocksDB.class)) {
+            rocks.when(() -> RocksDB.open(options.capture(), anyString())).thenThrow(new RocksDBException("open failed"));
+
+            assertThrows(RuntimeException.class, dataSource::init);
+            assertFalse(dataSource.isAlive());
+            assertFalse(options.getValue().isOwningHandle());
+            assertNull(TestUtils.getInternalState(dataSource, "options"));
+        }
+    }
+
+    @Test
+    void updateBatchReleasesWriteOptionsAfterFailedAndSuccessfulAttempts() throws RocksDBException {
+        RocksDB db = useMockDatabase();
+        doThrow(new RocksDBException("retry")).doNothing().when(db).write(any(WriteOptions.class), any(WriteBatch.class));
+
+        dataSource.updateBatch(Collections.emptyMap(), Collections.emptySet());
+
+        ArgumentCaptor<WriteOptions> options = ArgumentCaptor.forClass(WriteOptions.class);
+        ArgumentCaptor<WriteBatch> batches = ArgumentCaptor.forClass(WriteBatch.class);
+        verify(db, times(2)).write(options.capture(), batches.capture());
+        assertFalse(options.getAllValues().get(0).isOwningHandle());
+        assertFalse(options.getAllValues().get(1).isOwningHandle());
+        assertFalse(batches.getAllValues().get(0).isOwningHandle());
+        assertFalse(batches.getAllValues().get(1).isOwningHandle());
+    }
+
+    private RocksDB useMockDatabase() {
+        dataSource.close();
+        RocksDB db = mock(RocksDB.class);
+        try (MockedStatic<RocksDB> rocks = mockStatic(RocksDB.class)) {
+            rocks.when(() -> RocksDB.open(any(Options.class), anyString())).thenReturn(db);
+            dataSource.init();
+        }
+        return db;
+    }
+
+    @Test
     void updateBatchRetriesOnPutError() {
-        RocksDB db = Mockito.mock(RocksDB.class);
-        TestUtils.setInternalState(dataSource, "db", db);
+        useMockDatabase();
 
         String dbExceptionMessage = "fake DBException";
 
@@ -96,8 +156,7 @@ class RocksDbDataSourceTest {
 
     @Test
     void updateBatchRetriesOnDeleteError() {
-        RocksDB db = Mockito.mock(RocksDB.class);
-        TestUtils.setInternalState(dataSource, "db", db);
+        useMockDatabase();
 
         String dbExceptionMessage = "fake DBException";
 
@@ -164,8 +223,7 @@ class RocksDbDataSourceTest {
 
     @Test
     void getWithException() throws RocksDBException {
-        RocksDB db = Mockito.mock(RocksDB.class);
-        TestUtils.setInternalState(dataSource, "db", db);
+        RocksDB db = useMockDatabase();
 
         byte[] key = TestUtils.generateBytes(this.getClass(), "key", 20);
         RocksDBException fakeException = new RocksDBException("fake exception");

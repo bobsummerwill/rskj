@@ -61,5 +61,7 @@ public interface SyncState {
 
     void onEnter();
 
+    default void onExit() { /* empty */ }
+
     void tick(Duration duration);
 }

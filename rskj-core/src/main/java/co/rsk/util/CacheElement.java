@@ -18,19 +18,27 @@
 
 package co.rsk.util;
 
+import java.time.Clock;
+
 /**
  * Created by mario on 09/09/2016.
  */
 public class CacheElement<T> {
 
-    private T value;
-    private Long lastAccess;
-    private Long timeToLive;
+    private final T value;
+    private final long timeToLive;
+    private final Clock clock;
+    private volatile long lastAccess;
 
     public CacheElement(T value, Long timeToLive) {
+        this(value, timeToLive, Clock.systemUTC());
+    }
+
+    CacheElement(T value, long timeToLive, Clock clock) {
         this.value = value;
-        this.lastAccess = System.currentTimeMillis();
         this.timeToLive = timeToLive;
+        this.clock = clock;
+        this.lastAccess = clock.millis();
     }
 
     public T value() {
@@ -38,11 +46,11 @@ public class CacheElement<T> {
     }
 
     public void updateLastAccess() {
-        this.lastAccess = System.currentTimeMillis();
+        this.lastAccess = clock.millis();
     }
 
     public Boolean hasExpired() {
-        long now = System.currentTimeMillis();
+        long now = clock.millis();
         return (now - this.lastAccess) >= this.timeToLive;
     }
 }

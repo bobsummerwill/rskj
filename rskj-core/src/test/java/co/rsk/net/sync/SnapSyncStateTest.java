@@ -271,5 +271,17 @@ class SnapSyncStateTest {
         assertTrue(captor.getValue().contains(mockBlockPair));
     }
 
+    @Test
+    void onExitStopsClientHandlerThreadWithoutReenteringStopSyncing() throws InterruptedException {
+        underTest.onEnter();
+        assertTrue(underTest.isRunning());
+        Thread workerThread = org.ethereum.TestUtils.getInternalState(underTest, "thread");
 
+        underTest.onExit();
+
+        workerThread.join(THREAD_JOIN_TIMEOUT);
+        assertFalse(underTest.isRunning());
+        assertFalse(workerThread.isAlive());
+        verify(syncEventsHandler, never()).stopSyncing();
+    }
 }

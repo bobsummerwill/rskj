@@ -23,10 +23,19 @@ import co.rsk.core.bc.BlockChainStatus;
 import co.rsk.net.NodeID;
 import co.rsk.net.Peer;
 import co.rsk.net.Status;
+import co.rsk.scoring.EventType;
 import co.rsk.scoring.PeerScoringManager;
 import co.rsk.util.HexUtils;
+import org.ethereum.TestUtils;
 import org.ethereum.core.Blockchain;
+import co.rsk.net.eth.RskWireProtocol;
+import org.ethereum.net.MessageQueue;
+import org.ethereum.net.NodeManager;
+import org.ethereum.net.eth.message.Eth62MessageFactory;
+import org.ethereum.net.message.StaticMessages;
+import org.ethereum.net.rlpx.MessageCodec;
 import org.ethereum.net.rlpx.Node;
+import org.ethereum.net.server.Channel;
 import org.ethereum.net.server.ChannelManager;
 import org.ethereum.util.ByteUtil;
 import org.junit.jupiter.api.Assertions;
@@ -37,8 +46,11 @@ import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
 
 import java.math.BigInteger;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.time.temporal.ChronoUnit;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -181,6 +193,84 @@ class PeersInformationTest {
         Optional<Peer> optionalSnapPeer = snapPeersInformation.getBestSnapPeer();
 
         Assertions.assertEquals(new NodeID("0x0FF".getBytes()), optionalSnapPeer.get().getPeerNodeID());
+    }
+
+    @Test
+    void processSyncingErrorCapsFailedPeersAndCleanExpiredRemovesExpiredStatuses() {
+        PeersInformation peersInformation = setupTopBestScenario(0.0D);
+        for (int i = 0; i < 15; i++) {
+            Peer failedPeer = Mockito.mock(Peer.class);
+            Mockito.when(failedPeer.getPeerNodeID()).thenReturn(new NodeID(("failed-" + i).getBytes()));
+            peersInformation.processSyncingError(failedPeer, EventType.INVALID_BLOCK, "invalid");
+        }
+        Map<NodeID, ?> failedPeers = TestUtils.getInternalState(peersInformation, "failedPeers");
+        Assertions.assertEquals(10, failedPeers.size());
+
+        Mockito.when(syncConfiguration.getExpirationTimePeerStatus()).thenReturn(Duration.ofSeconds(-1));
+        peersInformation.cleanExpired();
+        Assertions.assertEquals(0, peersInformation.count());
+    }
+
+    @Test
+    void registerPeerAndGetOrRegisterPeerReplaceStaleEqualChannelKeys() {
+        Mockito.when(syncConfiguration.getExpirationTimePeerStatus()).thenReturn(Duration.ofHours(1));
+        Mockito.when(syncConfiguration.getTopBest()).thenReturn(0.0D);
+        Mockito.when(blockchain.getStatus()).thenReturn(blockChainStatus);
+
+        PeersInformation peersInformation = new PeersInformation(
+                channelManager, syncConfiguration, blockchain, peerScoringManager, random);
+
+        byte[] rawNodeId = TestUtils.generatePeerId("reconnecting-peer");
+        InetSocketAddress remoteAddress = new InetSocketAddress(InetAddress.getLoopbackAddress(), 5050);
+        Channel disconnectedChannel = createChannel(remoteAddress, rawNodeId);
+        Channel reconnectedChannel = createChannel(remoteAddress, rawNodeId);
+        Assertions.assertEquals(disconnectedChannel, reconnectedChannel);
+        Assertions.assertNotSame(disconnectedChannel, reconnectedChannel);
+
+        Mockito.when(peerScoringManager.hasGoodReputation(disconnectedChannel.getPeerNodeID())).thenReturn(true);
+        Status status = new Status(10L, new byte[]{1}, null, new BlockDifficulty(BigInteger.TEN));
+        Mockito.when(blockChainStatus.hasLowerTotalDifficultyThan(status)).thenReturn(true);
+
+        peersInformation.registerPeer(disconnectedChannel).setStatus(status);
+        Mockito.when(channelManager.getActivePeers()).thenReturn(Collections.singletonList(reconnectedChannel));
+
+        SyncPeerStatus reusedStatus = peersInformation.getOrRegisterPeer(reconnectedChannel);
+        Assertions.assertSame(status, reusedStatus.getStatus());
+        Assertions.assertSame(reconnectedChannel, peersInformation.getBestPeer().orElseThrow());
+
+        peersInformation.registerPeer(disconnectedChannel).setStatus(status);
+        peersInformation.registerPeer(reconnectedChannel).setStatus(status);
+        Map<Peer, SyncPeerStatus> peerStatuses = TestUtils.getInternalState(peersInformation, "peerStatuses");
+        Assertions.assertEquals(1, peerStatuses.size());
+        Assertions.assertSame(reconnectedChannel, peerStatuses.keySet().iterator().next());
+    }
+
+    @Test
+    void concurrentCleanExpiredDuringGetBestPeerDoesNotThrowNullPointerException() {
+        PeersInformation peersInformation = setupTopBestScenario(0.0D);
+        Mockito.when(peerScoringManager.hasGoodReputation(Mockito.any(NodeID.class))).thenAnswer(invocation -> {
+            Mockito.when(syncConfiguration.getExpirationTimePeerStatus()).thenReturn(Duration.ofSeconds(-1));
+            peersInformation.cleanExpired();
+            return true;
+        });
+
+        Optional<Peer> bestPeer = Assertions.assertDoesNotThrow(() -> peersInformation.getBestPeer());
+        Assertions.assertTrue(bestPeer.isPresent());
+        Assertions.assertEquals(0, peersInformation.count());
+    }
+
+    private Channel createChannel(InetSocketAddress address, byte[] rawNodeId) {
+        Channel channel = new Channel(
+                Mockito.mock(MessageQueue.class),
+                Mockito.mock(MessageCodec.class),
+                Mockito.mock(NodeManager.class),
+                Mockito.mock(RskWireProtocol.Factory.class),
+                Mockito.mock(Eth62MessageFactory.class),
+                Mockito.mock(StaticMessages.class),
+                "remote");
+        channel.setInetSocketAddress(address);
+        channel.setNode(rawNodeId);
+        return channel;
     }
 
     private PeersInformation setupTopBestScenario(double topBest) {

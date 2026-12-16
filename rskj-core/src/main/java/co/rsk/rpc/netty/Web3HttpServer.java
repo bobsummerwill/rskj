@@ -6,8 +6,6 @@ import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.ChannelPipeline;
-import io.netty.channel.EventLoopGroup;
-import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.handler.codec.http.*;
@@ -25,8 +23,7 @@ public class Web3HttpServer implements InternalService {
 
     private final InetAddress bindAddress;
     private final int port;
-    private final EventLoopGroup bossGroup;
-    private final EventLoopGroup workerGroup;
+    private final Web3ServerBinding binding = new Web3ServerBinding();
     private final int socketLinger;
     private final boolean reuseAddress;
     private final CorsConfiguration corsConfiguration;
@@ -49,8 +46,6 @@ public class Web3HttpServer implements InternalService {
         this.corsConfiguration = corsConfiguration;
         this.jsonRpcWeb3FilterHandler = jsonRpcWeb3FilterHandler;
         this.jsonRpcWeb3ServerHandler = jsonRpcWeb3ServerHandler;
-        this.bossGroup = new NioEventLoopGroup();
-        this.workerGroup = new NioEventLoopGroup();
         this.maxAggregatedFrameSize = maxAggregatedFrameSize;
     }
 
@@ -61,8 +56,7 @@ public class Web3HttpServer implements InternalService {
         ServerBootstrap b = new ServerBootstrap();
         b.option(ChannelOption.SO_LINGER, socketLinger);
         b.option(ChannelOption.SO_REUSEADDR, reuseAddress);
-        b.group(bossGroup, workerGroup)
-            .channel(NioServerSocketChannel.class)
+        b.channel(NioServerSocketChannel.class)
             .handler(new LoggingHandler(LogLevel.INFO))
             .childHandler(new ChannelInitializer<SocketChannel>() {
                 @Override
@@ -88,12 +82,7 @@ public class Web3HttpServer implements InternalService {
                     p.addLast(buildWeb3ResultHttpResponseHandler());
                 }
             });
-        try {
-            b.bind(bindAddress, port).sync();
-        } catch (InterruptedException e) {
-            logger.error("The RPC HTTP server couldn't be started", e);
-            Thread.currentThread().interrupt();
-        }
+        binding.bind(b, bindAddress, port);
     }
 
     private Web3ResultHttpResponseHandler buildWeb3ResultHttpResponseHandler() {
@@ -103,7 +92,6 @@ public class Web3HttpServer implements InternalService {
 
     @Override
     public void stop() {
-        bossGroup.shutdownGracefully();
-        workerGroup.shutdownGracefully();
+        binding.close();
     }
 }

@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
+import java.time.Clock;
 import java.util.List;
 
 public class FilterManagerTest {
@@ -72,6 +73,28 @@ public class FilterManagerTest {
         Assertions.assertThrowsExactly(
                 RskJsonRpcRequestException.class,
                 () -> filterManager.getFilterEvents(id, false),
+                "filter not found"
+        );
+    }
+
+    @Test
+    void filtersCleanupEvictsIdleFilterAtDeadlineWhileRetainingActivelyReadFilter() {
+        Clock clock = Mockito.mock(Clock.class);
+        Mockito.when(clock.millis()).thenReturn(0L);
+        Ethereum ethMock = Web3Mocks.getMockEthereum();
+        FilterManager filterManager = new FilterManager(ethMock, 300_000L, 60_000L, clock);
+
+        String idleId = filterManager.registerFilter(new Filter(clock));
+        String activeId = filterManager.registerFilter(new Filter(clock));
+
+        Mockito.when(clock.millis()).thenReturn(200_000L);
+        Assertions.assertEquals(0, filterManager.getFilterEvents(activeId, true).length);
+
+        Mockito.when(clock.millis()).thenReturn(300_000L);
+        Assertions.assertEquals(0, filterManager.getFilterEvents(activeId, true).length);
+        Assertions.assertThrowsExactly(
+                RskJsonRpcRequestException.class,
+                () -> filterManager.getFilterEvents(idleId, false),
                 "filter not found"
         );
     }

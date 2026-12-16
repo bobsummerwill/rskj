@@ -29,9 +29,11 @@ import org.ethereum.listener.EthereumListenerAdapter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Created by ajlopez on 17/01/2018.
@@ -42,30 +44,25 @@ public class FilterManager {
 
     private final long FILTER_TIMEOUT;
     private final long FILTER_CLEANUP_PERIOD;
+    private final Clock clock;
 
     private final Map<String, Filter> installedFilters = new ConcurrentHashMap<>();
 
-    private long latestFilterCleanup = System.currentTimeMillis();
+    private final AtomicLong latestFilterCleanup;
 
     public FilterManager(Ethereum eth) {
-        FILTER_TIMEOUT = Duration.ofMinutes(5).toMillis(); // 5 minutes in milliseconds
-        FILTER_CLEANUP_PERIOD = Duration.ofMinutes(1).toMillis(); // 1 minute in milliseconds
-        eth.addListener(new EthereumListenerAdapter() {
-            @Override
-            public void onBlock(Block block, List<TransactionReceipt> receipts) {
-                newBlockReceived(block);
-            }
-
-            @Override
-            public void onPendingTransactionsReceived(List<Transaction> transactions) {
-                newPendingTx(transactions);
-            }
-        });
+        this(eth, Duration.ofMinutes(5).toMillis(), Duration.ofMinutes(1).toMillis(), Clock.systemUTC());
     }
 
     public FilterManager(Ethereum eth, long filterTimeoutInMs, long filterCleanupPeriodInMs) {
+        this(eth, filterTimeoutInMs, filterCleanupPeriodInMs, Clock.systemUTC());
+    }
+
+    FilterManager(Ethereum eth, long filterTimeoutInMs, long filterCleanupPeriodInMs, Clock clock) {
         FILTER_TIMEOUT = filterTimeoutInMs;
         FILTER_CLEANUP_PERIOD = filterCleanupPeriodInMs;
+        this.clock = clock;
+        this.latestFilterCleanup = new AtomicLong(clock.millis());
         eth.addListener(new EthereumListenerAdapter() {
             @Override
             public void onBlock(Block block, List<TransactionReceipt> receipts) {
@@ -137,27 +134,25 @@ public class FilterManager {
     }
 
     private void filtersCleanup() {
-        long now = System.currentTimeMillis();
+        long now = clock.millis();
+        long lastCleanup = latestFilterCleanup.get();
 
-        if (latestFilterCleanup + FILTER_CLEANUP_PERIOD > now) {
+        if (lastCleanup + FILTER_CLEANUP_PERIOD > now || !latestFilterCleanup.compareAndSet(lastCleanup, now)) {
             return;
         }
-
-        List<String> toremove = new ArrayList<>();
 
         for (Map.Entry<String, Filter> entry : installedFilters.entrySet()) {
             Filter f = entry.getValue();
 
             if (f.hasExpired(FILTER_TIMEOUT)) {
-                toremove.add(entry.getKey());
-                logger.debug("[{}] with id: [{}] expired", f.getClass().getSimpleName(), entry.getKey());
+                installedFilters.computeIfPresent(entry.getKey(), (id, current) -> {
+                    if (current.hasExpired(FILTER_TIMEOUT)) {
+                        logger.debug("[{}] with id: [{}] expired", current.getClass().getSimpleName(), id);
+                        return null;
+                    }
+                    return current;
+                });
             }
         }
-
-        for (String id : toremove) {
-            installedFilters.remove(id);
-        }
-
-        latestFilterCleanup = now;
     }
 }

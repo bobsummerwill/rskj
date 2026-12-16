@@ -23,6 +23,7 @@ import co.rsk.config.RskSystemProperties;
 import org.ethereum.config.Constants;
 import co.rsk.core.Coin;
 import co.rsk.core.genesis.TestGenesisLoader;
+import co.rsk.crypto.Keccak256;
 import co.rsk.db.RepositoryLocator;
 import co.rsk.net.handler.quota.TxQuotaChecker;
 import co.rsk.remasc.RemascTransaction;
@@ -50,6 +51,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 import static org.ethereum.util.TransactionFactoryHelper.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -122,6 +124,7 @@ class TransactionPoolImplTest {
 
     @AfterEach
     void tearDown() {
+        transactionPool.stop();
         rskTestContext.close();
     }
 
@@ -1115,5 +1118,85 @@ class TransactionPoolImplTest {
 
         List<Transaction> queued = transactionPool.getQueuedTransactions();
         Assertions.assertTrue(queued.isEmpty());
+    }
+
+    @Test
+    void startAllocatesCleanersLazilyAndStopClearsCleanerState() {
+        Assertions.assertNull(TestUtils.getInternalState(transactionPool, "cleanerTimer"));
+        Assertions.assertNull(TestUtils.getInternalState(transactionPool, "accountTxRateLimitCleanerTimer"));
+        Assertions.assertFalse(transactionPool.hasCleanerFuture());
+
+        transactionPool.start();
+        Assertions.assertNotNull(TestUtils.getInternalState(transactionPool, "cleanerTimer"));
+        Assertions.assertNotNull(TestUtils.getInternalState(transactionPool, "accountTxRateLimitCleanerTimer"));
+        Assertions.assertTrue(transactionPool.hasCleanerFuture());
+
+        transactionPool.stop();
+        Assertions.assertNull(TestUtils.getInternalState(transactionPool, "cleanerTimer"));
+        Assertions.assertNull(TestUtils.getInternalState(transactionPool, "accountTxRateLimitCleanerTimer"));
+        Assertions.assertFalse(transactionPool.hasCleanerFuture());
+    }
+
+    @Test
+    void rejectedReplacedAndRemovedTransactionsDoNotLeakTrackingMetadata() {
+        createTestAccounts(2, Coin.valueOf(1_000_000));
+        Map<Keccak256, Long> txBlocks = TestUtils.getInternalState(transactionPool, "transactionBlocks");
+        Map<Keccak256, Long> txTimes = TestUtils.getInternalState(transactionPool, "transactionTimes");
+
+        when(quotaChecker.acceptTx(any(), any(), any())).thenReturn(false);
+        Transaction overQuota = createSampleTransactionWithGasPrice(1, 2, 1000, 0, 10);
+        Assertions.assertFalse(transactionPool.addTransaction(overQuota).transactionsWereAdded());
+        Assertions.assertTrue(txBlocks.isEmpty());
+        Assertions.assertTrue(txTimes.isEmpty());
+
+        when(quotaChecker.acceptTx(any(), any(), any())).thenReturn(true);
+        Transaction underfunded = createSampleTransactionWithGasPrice(1, 2, 990_000, 0, 10);
+        Transaction firstPending = createSampleTransactionWithGasPrice(1, 2, 50_000, 0, 10);
+        Assertions.assertTrue(transactionPool.addTransaction(firstPending).pendingTransactionsWereAdded());
+        Transaction unaffordableSecond = createSampleTransactionWithGasPrice(1, 2, 960_000, 1, 10);
+        Assertions.assertFalse(transactionPool.addTransaction(unaffordableSecond).transactionsWereAdded());
+        Assertions.assertFalse(txBlocks.containsKey(underfunded.getHash()));
+        Assertions.assertFalse(txBlocks.containsKey(unaffordableSecond.getHash()));
+        Assertions.assertFalse(txTimes.containsKey(unaffordableSecond.getHash()));
+
+        Transaction pendingReplacement = createSampleTransactionWithGasPrice(1, 2, 50_000, 0, 15);
+        Assertions.assertTrue(transactionPool.addTransaction(pendingReplacement).pendingTransactionsWereAdded());
+        Assertions.assertFalse(txBlocks.containsKey(firstPending.getHash()));
+        Assertions.assertFalse(txTimes.containsKey(firstPending.getHash()));
+        Assertions.assertTrue(txBlocks.containsKey(pendingReplacement.getHash()));
+        Assertions.assertTrue(txTimes.containsKey(pendingReplacement.getHash()));
+
+        Transaction queuedOriginal = createSampleTransactionWithGasPrice(1, 2, 1000, 2, 10);
+        Transaction queuedReplacement = createSampleTransactionWithGasPrice(1, 2, 2000, 2, 15);
+        Assertions.assertTrue(transactionPool.addTransaction(queuedOriginal).queuedTransactionsWereAdded());
+        Assertions.assertTrue(txBlocks.containsKey(queuedOriginal.getHash()));
+        Assertions.assertTrue(transactionPool.addTransaction(queuedReplacement).queuedTransactionsWereAdded());
+        Assertions.assertFalse(txBlocks.containsKey(queuedOriginal.getHash()));
+        Assertions.assertFalse(txTimes.containsKey(queuedOriginal.getHash()));
+        Assertions.assertTrue(txBlocks.containsKey(queuedReplacement.getHash()));
+
+        transactionPool.removeTransactions(Arrays.asList(pendingReplacement, queuedReplacement));
+        Assertions.assertTrue(txBlocks.isEmpty());
+        Assertions.assertTrue(txTimes.isEmpty());
+    }
+
+    @Test
+    void failedQueuedSuccessorPromotionClearsTrackingMetadata() {
+        createTestAccounts(2, Coin.valueOf(1_000_000));
+        Map<Keccak256, Long> txBlocks = TestUtils.getInternalState(transactionPool, "transactionBlocks");
+        Map<Keccak256, Long> txTimes = TestUtils.getInternalState(transactionPool, "transactionTimes");
+
+        Transaction queuedSuccessor = createSampleTransactionWithGasPrice(1, 2, 600_000, 1, 10);
+        Assertions.assertTrue(transactionPool.addTransaction(queuedSuccessor).queuedTransactionsWereAdded());
+        Assertions.assertTrue(txBlocks.containsKey(queuedSuccessor.getHash()));
+
+        Transaction pendingTx = createSampleTransactionWithGasPrice(1, 2, 600_000, 0, 10);
+        Assertions.assertTrue(transactionPool.addTransaction(pendingTx).pendingTransactionsWereAdded());
+
+        Assertions.assertEquals(1, transactionPool.getPendingTransactions().size());
+        Assertions.assertTrue(transactionPool.getQueuedTransactions().isEmpty());
+        Assertions.assertTrue(txBlocks.containsKey(pendingTx.getHash()));
+        Assertions.assertFalse(txBlocks.containsKey(queuedSuccessor.getHash()));
+        Assertions.assertFalse(txTimes.containsKey(queuedSuccessor.getHash()));
     }
 }

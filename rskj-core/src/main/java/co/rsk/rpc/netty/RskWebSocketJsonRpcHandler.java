@@ -37,7 +37,6 @@ import co.rsk.rpc.modules.RskJsonRpcRequest;
 import co.rsk.rpc.modules.RskJsonRpcRequestVisitor;
 import co.rsk.rpc.modules.eth.subscribe.EthSubscribeRequest;
 import co.rsk.rpc.modules.eth.subscribe.EthUnsubscribeRequest;
-import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufHolder;
 import io.netty.buffer.ByteBufInputStream;
 import io.netty.channel.ChannelHandler.Sharable;
@@ -73,10 +72,8 @@ public class RskWebSocketJsonRpcHandler extends SimpleChannelInboundHandler<Byte
 
     @Override
     protected void channelRead0(ChannelHandlerContext ctx, ByteBufHolder msg) {
-        ByteBuf content = msg.copy().content();
-
-        try (ByteBufInputStream source = new ByteBufInputStream(content)) {
-
+        // Parse with an independent reader index so fallback sees the original frame.
+        try (ByteBufInputStream source = new ByteBufInputStream(msg.content().duplicate())) {
             final JsonNode jsonNodeRequest = JacksonParserUtil.readTree(mapper, source);
             RskWebSocketJsonParameterValidator.Result validationResult = parameterValidator.validate(jsonNodeRequest);
             RskJsonRpcRequest request = JacksonParserUtil.treeToValue(mapper, jsonNodeRequest, RskJsonRpcRequest.class);
@@ -98,13 +95,10 @@ public class RskWebSocketJsonRpcHandler extends SimpleChannelInboundHandler<Byte
 
         } catch (IOException e) {
             LOGGER.trace("Not a known or valid JsonRpcRequest", e);
-
-            // We need to release this resource, netty only takes care about 'ByteBufHolder msg'
-            content.release(content.refCnt());
         }
 
         // delegate to the next handler if the message can't be matched to a known JSON-RPC request
-        ctx.fireChannelRead(msg);
+        ctx.fireChannelRead(msg.retain());
     }
 
     /**
