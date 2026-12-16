@@ -33,8 +33,8 @@ import org.ethereum.net.eth.message.EthMessageCodes;
 import org.ethereum.net.message.Message;
 import org.ethereum.net.p2p.P2pMessageCodes;
 import org.ethereum.net.p2p.P2pMessageFactory;
+import co.rsk.util.MaxSizeHashMap;
 import org.ethereum.net.server.Channel;
-import org.ethereum.util.LRUMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -58,6 +58,7 @@ public class MessageCodec extends MessageToMessageCodec<Frame, Message> {
     private static final Logger loggerNet = LoggerFactory.getLogger("net");
 
     public static final int NO_FRAMING = Integer.MAX_VALUE >> 1;
+    static final int MAX_INCOMPLETE_FRAMES = 16;
 
     private int maxFramePayloadSize = NO_FRAMING;
 
@@ -72,8 +73,9 @@ public class MessageCodec extends MessageToMessageCodec<Frame, Message> {
 
     private boolean supportChunkedFrames = true;
 
-    Map<Integer, Pair<? extends List<Frame>, AtomicInteger>> incompleteFrames = new LRUMap<>(1, 16);
     // LRU avoids OOM on invalid peers
+    final Map<Integer, Pair<? extends List<Frame>, AtomicInteger>> incompleteFrames =
+            Collections.synchronizedMap(new MaxSizeHashMap<>(MAX_INCOMPLETE_FRAMES, true));
     AtomicInteger contextIdCounter = new AtomicInteger(1);
 
     public MessageCodec(EthereumListener ethereumListener, SystemProperties config) {

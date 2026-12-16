@@ -76,6 +76,8 @@ class RocksDbDataSourceTest {
         Options first = TestUtils.getInternalState(dataSource, "options");
         dataSource.close();
         assertFalse(first.isOwningHandle());
+        assertNull(TestUtils.getInternalState(dataSource, "options"));
+        assertNull(TestUtils.getInternalState(dataSource, "db"));
 
         dataSource.init();
         Options second = TestUtils.getInternalState(dataSource, "options");
@@ -83,6 +85,7 @@ class RocksDbDataSourceTest {
         assertNotSame(first, second);
         dataSource.close();
         assertFalse(second.isOwningHandle());
+        assertNull(TestUtils.getInternalState(dataSource, "options"));
     }
 
     @Test
@@ -95,6 +98,7 @@ class RocksDbDataSourceTest {
             assertThrows(RuntimeException.class, dataSource::init);
             assertFalse(dataSource.isAlive());
             assertFalse(options.getValue().isOwningHandle());
+            assertNull(TestUtils.getInternalState(dataSource, "options"));
         }
     }
 

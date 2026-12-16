@@ -99,37 +99,35 @@ public class TransactionPoolImpl implements TransactionPool {
         queuedTransactions = new TransactionSet(this.signatureCache);
 
         this.validator = new TxPendingValidator(config.getNetworkConstants(), config.getActivationConfig(), config.getNumOfAccountSlots(), signatureCache);
-
-        if (this.outdatedTimeout > 0) {
-            this.cleanerTimer = Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, "TransactionPoolCleanerTimer"));
-        }
-
-        if (this.quotaChecker != null && this.config.isAccountTxRateLimitEnabled() && this.config.accountTxRateLimitCleanerPeriod() > 0) {
-            this.accountTxRateLimitCleanerTimer = Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, "TxQuotaCleanerTimer"));
-        }
     }
 
     @Override
-    public void start() {
+    public synchronized void start() {
         processBest(blockStore.getBestBlock());
 
-        if (this.outdatedTimeout > 0 && this.cleanerTimer != null) {
+        if (this.outdatedTimeout > 0 && this.cleanerTimer == null) {
+            this.cleanerTimer = Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, "TransactionPoolCleanerTimer"));
             this.cleanerFuture = this.cleanerTimer.scheduleAtFixedRate(this::cleanUp, this.outdatedTimeout, this.outdatedTimeout, TimeUnit.SECONDS);
         }
 
-        if (this.accountTxRateLimitCleanerTimer != null) {
+        if (this.quotaChecker != null && this.config.isAccountTxRateLimitEnabled() && this.config.accountTxRateLimitCleanerPeriod() > 0 && this.accountTxRateLimitCleanerTimer == null) {
+            this.accountTxRateLimitCleanerTimer = Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, "TxQuotaCleanerTimer"));
             this.accountTxRateLimitCleanerTimer.scheduleAtFixedRate(this.quotaChecker::cleanMaxQuotas, this.config.accountTxRateLimitCleanerPeriod(), this.config.accountTxRateLimitCleanerPeriod(), TimeUnit.MINUTES);
         }
     }
 
     @Override
-    public void stop() {
+    public synchronized void stop() {
+        cleanerFuture = null;
+
         if (cleanerTimer != null) {
             cleanerTimer.shutdown();
+            cleanerTimer = null;
         }
 
         if (accountTxRateLimitCleanerTimer != null) {
             accountTxRateLimitCleanerTimer.shutdown();
+            accountTxRateLimitCleanerTimer = null;
         }
     }
 
@@ -180,6 +178,7 @@ public class TransactionPoolImpl implements TransactionPool {
         while (successor.isPresent()) {
             Transaction found = successor.get();
             queuedTransactions.removeTransactionByHash(found.getHash());
+            removeTransactionMetadata(found.getHash());
 
             if (!this.internalAddTransaction(found).pendingTransactionsWereAdded()) {
                 break;
@@ -256,15 +255,11 @@ public class TransactionPoolImpl implements TransactionPool {
             return TransactionPoolAddResult.withError("gas price not enough to bump transaction");
         }
 
-        transactionBlocks.put(hash, getCurrentBestBlockNumber());
-
-        final long timestampSeconds = this.getCurrentTimeInSeconds();
-        transactionTimes.put(hash, timestampSeconds);
-
         BigInteger currentNonce = getPendingState(currentRepository).getNonce(tx.getSender(signatureCache));
         BigInteger txNonce = tx.getNonceAsInteger();
         if (txNonce.compareTo(currentNonce) > 0) {
             this.addQueuedTransaction(tx);
+            recordTransactionAccepted(hash);
             signatureCache.storeSender(tx);
             return TransactionPoolAddResult.okQueuedTransaction(tx);
         }
@@ -281,7 +276,9 @@ public class TransactionPoolImpl implements TransactionPool {
             return TransactionPoolAddResult.withError("insufficient funds to pay for pending and new transactions");
         }
 
+        replacedTx.ifPresent(replaced -> removeTransactionMetadata(replaced.getHash()));
         pendingTransactions.addTransaction(tx);
+        recordTransactionAccepted(hash);
         signatureCache.storeSender(tx);
 
         return TransactionPoolAddResult.okPendingTransaction(tx);
@@ -409,9 +406,7 @@ public class TransactionPoolImpl implements TransactionPool {
         for (Keccak256 key : toremove) {
             pendingTransactions.removeTransactionByHash(key);
             queuedTransactions.removeTransactionByHash(key);
-
-            transactionBlocks.remove(key);
-            transactionTimes.remove(key);
+            removeTransactionMetadata(key);
         }
     }
 
@@ -421,6 +416,7 @@ public class TransactionPoolImpl implements TransactionPool {
             Keccak256 khash = tx.getHash();
             pendingTransactions.removeTransactionByHash(khash);
             queuedTransactions.removeTransactionByHash(khash);
+            removeTransactionMetadata(khash);
 
             logger.trace("Clear transaction, hash: [{}]", khash);
         }
@@ -441,7 +437,21 @@ public class TransactionPoolImpl implements TransactionPool {
     }
 
     private void addQueuedTransaction(Transaction tx) {
+        this.queuedTransactions.getTransactionsWithSender(tx.getSender(signatureCache)).stream()
+                .filter(t -> t.getNonceAsInteger().equals(tx.getNonceAsInteger()))
+                .findFirst()
+                .ifPresent(replaced -> removeTransactionMetadata(replaced.getHash()));
         this.queuedTransactions.addTransaction(tx);
+    }
+
+    private void recordTransactionAccepted(Keccak256 hash) {
+        transactionBlocks.put(hash, getCurrentBestBlockNumber());
+        transactionTimes.put(hash, getCurrentTimeInSeconds());
+    }
+
+    private void removeTransactionMetadata(Keccak256 hash) {
+        transactionBlocks.remove(hash);
+        transactionTimes.remove(hash);
     }
 
     private long getCurrentTimeInSeconds() {

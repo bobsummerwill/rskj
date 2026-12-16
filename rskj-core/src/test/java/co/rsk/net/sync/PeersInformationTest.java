@@ -23,8 +23,10 @@ import co.rsk.core.bc.BlockChainStatus;
 import co.rsk.net.NodeID;
 import co.rsk.net.Peer;
 import co.rsk.net.Status;
+import co.rsk.scoring.EventType;
 import co.rsk.scoring.PeerScoringManager;
 import co.rsk.util.HexUtils;
+import org.ethereum.TestUtils;
 import org.ethereum.core.Blockchain;
 import org.ethereum.net.rlpx.Node;
 import org.ethereum.net.server.ChannelManager;
@@ -181,6 +183,22 @@ class PeersInformationTest {
         Optional<Peer> optionalSnapPeer = snapPeersInformation.getBestSnapPeer();
 
         Assertions.assertEquals(new NodeID("0x0FF".getBytes()), optionalSnapPeer.get().getPeerNodeID());
+    }
+
+    @Test
+    void processSyncingErrorCapsFailedPeersAndCleanExpiredRemovesExpiredStatuses() {
+        PeersInformation peersInformation = setupTopBestScenario(0.0D);
+        for (int i = 0; i < 15; i++) {
+            Peer failedPeer = Mockito.mock(Peer.class);
+            Mockito.when(failedPeer.getPeerNodeID()).thenReturn(new NodeID(("failed-" + i).getBytes()));
+            peersInformation.processSyncingError(failedPeer, EventType.INVALID_BLOCK, "invalid");
+        }
+        Map<NodeID, ?> failedPeers = TestUtils.getInternalState(peersInformation, "failedPeers");
+        Assertions.assertEquals(10, failedPeers.size());
+
+        Mockito.when(syncConfiguration.getExpirationTimePeerStatus()).thenReturn(Duration.ofSeconds(-1));
+        peersInformation.cleanExpired();
+        Assertions.assertEquals(0, peersInformation.count());
     }
 
     private PeersInformation setupTopBestScenario(double topBest) {

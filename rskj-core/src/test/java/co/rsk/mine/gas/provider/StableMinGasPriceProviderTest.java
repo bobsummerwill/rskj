@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -101,6 +102,22 @@ class StableMinGasPriceProviderTest {
         assertEquals(FALLBACK_PRICE, price);
     }
 
+    @Test
+    void runtimeExceptionDuringAsyncFetchFallsBackAndClearsInFlightFuture() {
+        AtomicBoolean shouldFail = new AtomicBoolean(true);
+        stableMinGasPriceProvider = new TestStableMingGasPriceProvider(fallBackProvider, 100, Duration.ZERO) {
+            @Override
+            public Optional<Long> getBtcExchangeRate() {
+                if (shouldFail.getAndSet(false)) {
+                    throw new IllegalStateException("exchange rate provider unavailable");
+                }
+                return Optional.of(15L);
+            }
+        };
+
+        assertEquals(FALLBACK_PRICE, stableMinGasPriceProvider.getMinGasPrice(true));
+        assertEquals(6L, stableMinGasPriceProvider.getMinGasPrice(true));
+    }
 
     public static class TestStableMingGasPriceProvider extends StableMinGasPriceProvider {
 

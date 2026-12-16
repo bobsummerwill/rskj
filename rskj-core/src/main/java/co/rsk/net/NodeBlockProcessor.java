@@ -80,7 +80,7 @@ public class NodeBlockProcessor implements BlockProcessor {
         this.blockSyncService = blockSyncService;
         this.syncConfiguration = syncConfiguration;
         // A full skeleton contains one hash per chunk plus the final block.
-        this.skeletonCache = new MaxSizeHashMap<>(syncConfiguration.getMaxSkeletonChunks() + 1, true);
+        this.skeletonCache = Collections.synchronizedMap(new MaxSizeHashMap<>(syncConfiguration.getMaxSkeletonChunks() + 1, true));
     }
 
     /**

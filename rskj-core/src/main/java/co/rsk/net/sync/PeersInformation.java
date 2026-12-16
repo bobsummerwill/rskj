@@ -32,13 +32,14 @@ import org.ethereum.net.server.ChannelManager;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -60,7 +61,7 @@ public class PeersInformation implements SnapshotPeersInformation {
     private final Comparator<Map.Entry<Peer, SyncPeerStatus>> peerComparator;
     private final double topBest;
     private final Random random;
-    private Map<Peer, SyncPeerStatus> peerStatuses = new HashMap<>();
+    private final Map<Peer, SyncPeerStatus> peerStatuses = new ConcurrentHashMap<>();
 
     public PeersInformation(ChannelManager channelManager,
                             SyncConfiguration syncConfiguration,
@@ -78,7 +79,7 @@ public class PeersInformation implements SnapshotPeersInformation {
         this.channelManager = channelManager;
         this.syncConfiguration = syncConfiguration;
         this.blockchain = blockchain;
-        this.failedPeers = new MaxSizeHashMap<>(MAX_SIZE_FAILURE_RECORDS, true);
+        this.failedPeers = Collections.synchronizedMap(new MaxSizeHashMap<>(MAX_SIZE_FAILURE_RECORDS, true));
         this.peerScoringManager = peerScoringManager;
         this.peerComparator = ((Comparator<Map.Entry<Peer, SyncPeerStatus>>) this::comparePeerFailInstant)
                 // TODO reenable when unprocessable blocks stop being marked as invalid blocks
@@ -231,9 +232,7 @@ public class PeersInformation implements SnapshotPeersInformation {
     }
 
     public void cleanExpired() {
-        peerStatuses = peerStatuses.entrySet().stream()
-                .filter(e -> peerNotExpired(e.getValue()))
-                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+        peerStatuses.values().removeIf(status -> !peerNotExpired(status));
     }
 
     private boolean peerNotExpired(SyncPeerStatus peer) {

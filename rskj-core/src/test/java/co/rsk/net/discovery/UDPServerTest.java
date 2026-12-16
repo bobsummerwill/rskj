@@ -22,6 +22,10 @@ import co.rsk.net.discovery.table.KademliaOptions;
 import co.rsk.net.discovery.table.NodeDistanceTable;
 import co.rsk.util.ExecState;
 import co.rsk.scoring.PeerScoringManager;
+import io.netty.bootstrap.Bootstrap;
+import io.netty.channel.ChannelFuture;
+import io.netty.channel.nio.NioEventLoopGroup;
+import io.netty.util.concurrent.Future;
 import org.apache.commons.lang3.StringUtils;
 import org.bouncycastle.util.encoders.Hex;
 import org.ethereum.TestUtils;
@@ -30,7 +34,10 @@ import org.ethereum.net.rlpx.Node;
 import org.ethereum.net.server.Channel;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.MockedConstruction;
 
+import java.net.BindException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -174,6 +181,35 @@ class UDPServerTest {
         udpServer.start(); // re-start is not allowed
         assertEquals(ExecState.FINISHED, udpServer.getState());
         verify(thread, times(1)).start();
+    }
+
+    @Test
+    void failedBindShutsDownEventLoopGroup() throws InterruptedException {
+        @SuppressWarnings("unchecked")
+        Function<Runnable, Thread> threadFactory = mock(Function.class);
+        ArgumentCaptor<Runnable> runnableCaptor = ArgumentCaptor.forClass(Runnable.class);
+        Thread thread = mock(Thread.class);
+        doReturn(thread).when(threadFactory).apply(runnableCaptor.capture());
+
+        ChannelFuture bindFuture = mock(ChannelFuture.class);
+        when(bindFuture.sync()).thenThrow(new IllegalStateException("bind failed", new BindException()));
+        Future<?> shutdownFuture = mock(Future.class);
+
+        try (MockedConstruction<NioEventLoopGroup> groups = mockConstruction(NioEventLoopGroup.class,
+                (group, context) -> doReturn(shutdownFuture).when(group).shutdownGracefully());
+             MockedConstruction<Bootstrap> ignored = mockConstruction(Bootstrap.class,
+                     withSettings().defaultAnswer(RETURNS_SELF),
+                     (bootstrap, context) -> when(bootstrap.bind(HOST, PORT_1)).thenReturn(bindFuture))) {
+            UDPServer udpServer = new UDPServer(HOST, PORT_1, mock(PeerExplorer.class), threadFactory);
+            udpServer.start();
+
+            Runnable serverTask = runnableCaptor.getValue();
+            Assertions.assertThrows(PeerDiscoveryException.class, serverTask::run);
+
+            assertEquals(1, groups.constructed().size());
+            verify(groups.constructed().get(0)).shutdownGracefully();
+            verify(shutdownFuture).sync();
+        }
     }
 
     private boolean checkNodeIds(List<Node> nodes, String... idsToCheck) {

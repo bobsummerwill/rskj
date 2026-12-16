@@ -466,6 +466,9 @@ public class SyncProcessor implements SyncEventsHandler {
     }
 
     private void setSyncState(SyncState syncState) {
+        if (this.syncState != null) {
+            this.syncState.onExit();
+        }
         this.syncState = syncState;
         this.syncState.onEnter();
     }

@@ -121,6 +121,7 @@ public class RocksDbDataSource implements KeyValueDataSource {
         } finally {
             if (!alive) {
                 options.close();
+                options = null;
             }
         }
     }
@@ -363,8 +364,10 @@ public class RocksDbDataSource implements KeyValueDataSource {
             try {
                 db.close();
             } finally {
+                db = null;
                 alive = false;
                 options.close();
+                options = null;
             }
         } finally {
             resetDbLock.writeLock().unlock();

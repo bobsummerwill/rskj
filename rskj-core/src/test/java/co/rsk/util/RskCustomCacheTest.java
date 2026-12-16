@@ -25,6 +25,8 @@ import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
+import java.time.Clock;
+
 /**
  * Created by mario on 09/09/2016.
  */
@@ -91,7 +93,42 @@ class RskCustomCacheTest {
         Assertions.assertNull(cache.get(OTHER_KEY));
     }
 
+    @Test
+    void constructorAllocatesTimerLazilyAndStopClearsTimer() {
+        RskCustomCache<ByteArrayWrapper, BlockHeader> cache = new RskCustomCache<>(TIME_TO_LIVE);
+        Assertions.assertFalse(cache.isRunning());
 
+        cache.start();
+        Assertions.assertTrue(cache.isRunning());
 
+        cache.start();
+        Assertions.assertTrue(cache.isRunning());
 
+        cache.stop();
+        Assertions.assertFalse(cache.isRunning());
+    }
+
+    @Test
+    void cleanUpEvictsExpiredEntriesWhileReadsExtendLifetime() {
+        Clock clock = Mockito.mock(Clock.class);
+        Mockito.when(clock.millis()).thenReturn(0L);
+        RskCustomCache<ByteArrayWrapper, BlockHeader> cache = new RskCustomCache<>(800L, clock);
+
+        BlockHeader header1 = Mockito.mock(BlockHeader.class);
+        BlockHeader header2 = Mockito.mock(BlockHeader.class);
+        cache.put(KEY, header1);
+        cache.put(OTHER_KEY, header2);
+
+        Mockito.when(clock.millis()).thenReturn(700L);
+        Assertions.assertSame(header2, cache.get(OTHER_KEY));
+
+        Mockito.when(clock.millis()).thenReturn(800L);
+        cache.cleanUp();
+        Assertions.assertNull(cache.get(KEY));
+        Assertions.assertSame(header2, cache.get(OTHER_KEY));
+
+        Mockito.when(clock.millis()).thenReturn(1600L);
+        cache.cleanUp();
+        Assertions.assertNull(cache.get(OTHER_KEY));
+    }
 }

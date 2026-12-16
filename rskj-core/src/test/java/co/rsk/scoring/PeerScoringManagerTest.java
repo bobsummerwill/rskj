@@ -518,6 +518,49 @@ class PeerScoringManagerTest {
         Assertions.assertTrue(result.isEmpty());
     }
 
+    @Test
+    void concurrentClearPeerScoringAndReadsAreThreadSafe() throws Exception {
+        PeerScoringManager manager = createPeerScoringManager(16);
+        List<NodeID> nodes = new ArrayList<>();
+        List<InetAddress> addresses = new ArrayList<>();
+        for (int i = 0; i < 32; i++) {
+            nodes.add(generateNodeID());
+            addresses.add(generateIPAddressV4());
+        }
+
+        java.util.concurrent.CountDownLatch ready = new java.util.concurrent.CountDownLatch(2);
+        java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.ExecutorService executor = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            java.util.concurrent.Future<?> writer = executor.submit(() -> {
+                ready.countDown();
+                start.await();
+                for (int i = 0; i < 200; i++) {
+                    NodeID node = nodes.get(i % nodes.size());
+                    InetAddress addr = addresses.get(i % addresses.size());
+                    manager.recordEvent(node, addr, EventType.VALID_BLOCK);
+                    manager.clearPeerScoring(node);
+                    manager.clearPeerScoring(addr);
+                }
+                return null;
+            });
+            java.util.concurrent.Future<?> reader = executor.submit(() -> {
+                ready.countDown();
+                start.await();
+                for (int i = 0; i < 200; i++) {
+                    Assertions.assertNotNull(manager.getPeersInformation());
+                }
+                return null;
+            });
+            Assertions.assertTrue(ready.await(5, TimeUnit.SECONDS));
+            start.countDown();
+            writer.get(5, TimeUnit.SECONDS);
+            reader.get(5, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
     private NodeID generateNodeID() {
         byte[] bytes = new byte[32];
 

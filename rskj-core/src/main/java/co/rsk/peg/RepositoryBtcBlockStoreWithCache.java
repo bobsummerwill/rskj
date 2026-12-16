@@ -41,6 +41,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.ByteBuffer;
+import java.util.Collections;
 import java.util.Map;
 
 /**
@@ -354,7 +355,6 @@ public class RepositoryBtcBlockStoreWithCache implements BtcBlockStoreWithCache 
     public static class Factory implements BtcBlockStoreWithCache.Factory {
 
         private final int maxSizeBlockCache;
-        //This is ok as we don't have parallel execution, in the feature we should move to a concurrentHashMap
         private final Map<Sha256Hash, StoredBlock> cacheBlocks;
         private final RskAddress contractAddress;
         private final NetworkParameters btcNetworkParams;
@@ -370,7 +370,7 @@ public class RepositoryBtcBlockStoreWithCache implements BtcBlockStoreWithCache 
             this.btcNetworkParams = btcNetworkParams;
             this.maxDepthBlockCache = maxDepthBlockCache;
             this.maxSizeBlockCache = maxSizeBlockCache;
-            this.cacheBlocks = new MaxSizeHashMap<>(this.maxSizeBlockCache, true);
+            this.cacheBlocks = Collections.synchronizedMap(new MaxSizeHashMap<>(this.maxSizeBlockCache, true));
 
             if (this.maxDepthBlockCache > this.maxSizeBlockCache) {
                 logger.warn("Max depth ({}) is greater than Max Size ({}). This could lead to a misbehaviour.", this.maxDepthBlockCache, this.maxSizeBlockCache);

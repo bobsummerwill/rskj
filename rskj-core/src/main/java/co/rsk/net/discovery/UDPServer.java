@@ -118,24 +118,25 @@ public class UDPServer implements InternalService {
         logger.info("Discovery UDPListener started");
 
         EventLoopGroup group = new NioEventLoopGroup(1);
+        try {
+            while (true) {
+                Channel channel = createChannel(group);
+                if (channel == null) {
+                    break;
+                }
+                channel.closeFuture().sync();
 
-        while (true) {
-            Channel channel = createChannel(group);
-            if (channel == null) {
-                break;
+                if (!isRunning()) {
+                    logger.warn("UDP server is not running anymore. Finishing...");
+                    break;
+                }
+
+                logger.warn("UDP channel closed. Recreating after 5 sec pause...");
+                TimeUnit.SECONDS.sleep(5);
             }
-            channel.closeFuture().sync();
-
-            if (!isRunning()) {
-                logger.warn("UDP server is not running anymore. Finishing...");
-                break;
-            }
-
-            logger.warn("UDP channel closed. Recreating after 5 sec pause...");
-            TimeUnit.SECONDS.sleep(5);
+        } finally {
+            group.shutdownGracefully().sync();
         }
-
-        group.shutdownGracefully().sync();
     }
 
     private boolean isRunning() {

@@ -21,6 +21,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -40,14 +42,16 @@ public class SimpleHttpClient {
 
     public String doGet(String targetUrl) throws HttpException {
         StringBuilder response = new StringBuilder();
+        HttpURLConnection conn = null;
         try {
-            HttpURLConnection conn = (HttpURLConnection) new URL(targetUrl).openConnection();
+            conn = (HttpURLConnection) new URL(targetUrl).openConnection();
             conn.setRequestMethod(GET_METHOD);
             conn.setConnectTimeout(timeoutMillis);
             conn.setReadTimeout(timeoutMillis);
             int responseCode = conn.getResponseCode();
 
             if (responseCode >= 300 || responseCode < 200) {
+                closeQuietly(conn.getErrorStream());
                 String responseMessage = conn.getResponseMessage();
                 throw new HttpException("Http request failed with code :  " + responseCode + " - " + responseMessage);
             }
@@ -66,9 +70,23 @@ public class SimpleHttpClient {
         } catch (Exception e) {
             logger.error("Http request failed.", e);
             throw new HttpException("Http request failed with error : " + e.getMessage());
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
         }
 
         return response.toString();
+    }
+
+    private static void closeQuietly(InputStream stream) {
+        if (stream != null) {
+            try {
+                stream.close();
+            } catch (IOException e) {
+                logger.debug("Failed to close HTTP error stream", e);
+            }
+        }
     }
 
 

@@ -13,7 +13,7 @@ final class Web3ServerBinding implements AutoCloseable {
     private EventLoopGroup workerGroup;
     private Channel channel;
 
-    void bind(ServerBootstrap bootstrap, InetAddress address, int port) {
+    synchronized void bind(ServerBootstrap bootstrap, InetAddress address, int port) {
         if (bossGroup != null) {
             throw new IllegalStateException("RPC server already started");
         }
@@ -38,7 +38,7 @@ final class Web3ServerBinding implements AutoCloseable {
     }
 
     @Override
-    public void close() {
+    public synchronized void close() {
         try {
             if (channel != null) {
                 channel.close().awaitUninterruptibly();

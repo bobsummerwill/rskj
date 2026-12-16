@@ -31,6 +31,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigInteger;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -261,6 +266,43 @@ class TxQuotaCheckerIntegrationTest {
         assertNull(this.quotaChecker.getTxQuota(accountA.getAddress()), "AccountA should've been removed with maxQuota after inactivity");
         assertNotNull(this.quotaChecker.getTxQuota(accountB.getAddress()), "AccountB should not have been removed, less than maxQuota after inactivity");
         assertNotNull(this.quotaChecker.getTxQuota(accountC.getAddress()), "AccountC should not have been removed, less than maxQuota as recently created");
+    }
+
+    @Test
+    void concurrentGetTxQuotaAndCleanMaxQuotasIsThreadSafe() throws Exception {
+        when(timeProvider.currentTimeMillis()).thenReturn(0L);
+        assertTrue(quotaChecker.acceptTx(txFromAccountAToAccountB(0, 250_000, BLOCK_AVG_GAS_PRICE, 9_000), null, currentContext));
+        assertTrue(quotaChecker.acceptTx(txFromAccountBToAccountC(0, 250_000, BLOCK_AVG_GAS_PRICE, 9_000), null, currentContext));
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> reader = executor.submit(() -> {
+                ready.countDown();
+                start.await();
+                for (int i = 0; i < 200; i++) {
+                    quotaChecker.getTxQuota(accountA.getAddress());
+                    quotaChecker.getTxQuota(accountB.getAddress());
+                    quotaChecker.getTxQuota(accountC.getAddress());
+                }
+                return null;
+            });
+            Future<?> cleaner = executor.submit(() -> {
+                ready.countDown();
+                start.await();
+                for (int i = 0; i < 200; i++) {
+                    quotaChecker.cleanMaxQuotas();
+                }
+                return null;
+            });
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
+            start.countDown();
+            reader.get(5, TimeUnit.SECONDS);
+            cleaner.get(5, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
     }
 
     private Transaction txFromAccountAToAccountB(long nonce, long gasLimit, long gasPrice, long size) {
