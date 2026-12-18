@@ -21,6 +21,7 @@ package org.ethereum.net.server;
 
 import co.rsk.core.types.bytes.Bytes;
 import io.netty.bootstrap.ServerBootstrap;
+import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.DefaultMessageSizeEstimator;
@@ -50,8 +51,9 @@ public class PeerServerImpl implements PeerServer {
     private final EthereumListener ethereumListener;
     private final EthereumChannelInitializerFactory ethereumChannelInitializerFactory;
 
-    // TODO review this variable use
-    private boolean listening;
+    private volatile boolean listening;
+    private boolean stopped;
+    private Channel channel;
     private ExecutorService peerServiceExecutor;
 
     public PeerServerImpl(SystemProperties config, EthereumListener ethereumListener, EthereumChannelInitializerFactory ethereumChannelInitializerFactory) {
@@ -63,29 +65,64 @@ public class PeerServerImpl implements PeerServer {
     @Override
     public void start() {
         if (config.getPeerPort() > 0) {
-            peerServiceExecutor = Executors.newSingleThreadExecutor(runnable -> {
-                Thread thread = new Thread(runnable, "Peer Server");
-                thread.setUncaughtExceptionHandler(
-                        (exceptionThread, exception) -> logger.error("Unable to start peer server", exception)
-                );
-                return thread;
+            ExecutorService executor;
+            synchronized (this) {
+                if (peerServiceExecutor != null) {
+                    return;
+                }
+                stopped = false;
+                executor = Executors.newSingleThreadExecutor(runnable -> {
+                    Thread thread = new Thread(runnable, "Peer Server");
+                    thread.setUncaughtExceptionHandler(
+                            (exceptionThread, exception) -> logger.error("Unable to start peer server", exception)
+                    );
+                    return thread;
+                });
+                peerServiceExecutor = executor;
+            }
+            executor.execute(() -> {
+                try {
+                    start(config.getBindAddress(), config.getPeerPort());
+                } finally {
+                    synchronized (this) {
+                        if (peerServiceExecutor == executor) {
+                            peerServiceExecutor = null;
+                        }
+                    }
+                    executor.shutdown();
+                }
             });
-            peerServiceExecutor.execute(() -> start(config.getBindAddress(), config.getPeerPort()));
         }
 
-        logger.info("RskJ node started: enode://{}@{}:{}" , Bytes.of(config.nodeId()), config.getPublicIp(), config.getPeerPort());
+        logger.info("RskJ node started: enode://{}@{}:{}", Bytes.of(config.nodeId()), config.getPublicIp(), config.getPeerPort());
     }
 
     @Override
     public void stop() {
-        if (peerServiceExecutor != null) {
-            peerServiceExecutor.shutdown();
+        Channel activeChannel;
+        ExecutorService executor;
+        synchronized (this) {
+            stopped = true;
+            listening = false;
+            activeChannel = channel;
+            channel = null;
+            executor = peerServiceExecutor;
+            peerServiceExecutor = null;
+        }
+        if (activeChannel != null) {
+            activeChannel.close().awaitUninterruptibly();
+        }
+        if (executor != null) {
+            executor.shutdown();
         }
     }
 
-    private void start(InetAddress host, int port) {
-        // TODO review listening use
-        listening = true;
+    void start(InetAddress host, int port) {
+        synchronized (this) {
+            if (stopped) {
+                return;
+            }
+        }
 
         EventLoopGroup bossGroup = new NioEventLoopGroup(1);
         EventLoopGroup workerGroup = new NioEventLoopGroup();
@@ -93,7 +130,6 @@ public class PeerServerImpl implements PeerServer {
         EthereumChannelInitializer ethereumChannelInitializer = ethereumChannelInitializerFactory.newInstance("");
 
         ethereumListener.trace("Listening on port " + port);
-
 
         try {
             ServerBootstrap b = new ServerBootstrap();
@@ -113,19 +149,36 @@ public class PeerServerImpl implements PeerServer {
             logger.info("NodeId: [{}] ", Bytes.of(config.nodeId()));
 
             ChannelFuture f = b.bind(host, port).sync();
+            Channel boundChannel = f.channel();
+            boolean closeImmediately;
+            synchronized (this) {
+                closeImmediately = stopped;
+                if (!closeImmediately) {
+                    channel = boundChannel;
+                    listening = true;
+                }
+            }
+            if (closeImmediately) {
+                boundChannel.close().awaitUninterruptibly();
+                return;
+            }
 
             // Wait until the connection is closed.
-            f.channel().closeFuture().sync();
+            boundChannel.closeFuture().sync();
             logger.debug("Connection is closed");
-
-            // TODO review listening use
-            listening = false;
         } catch (Exception e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
             logger.debug("Exception: {} ({})", e.getMessage(), e.getClass().getName());
-            throw new Error("Server Disconnected");
+            throw new Error("Server Disconnected", e);
         } finally {
+            synchronized (this) {
+                listening = false;
+                channel = null;
+            }
             workerGroup.shutdownGracefully();
-
+            bossGroup.shutdownGracefully();
         }
     }
 

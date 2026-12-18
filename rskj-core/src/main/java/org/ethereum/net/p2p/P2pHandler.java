@@ -54,8 +54,13 @@ public class P2pHandler extends SimpleChannelInboundHandler<P2pMessage> {
 
     private static final Logger logger = LoggerFactory.getLogger("net");
 
-    private static ScheduledExecutorService pingTimer =
-            Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, "P2pPingTimer"));
+    private static ScheduledExecutorService pingTimer = createPingTimer();
+
+    private static ScheduledExecutorService createPingTimer() {
+        ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(1, r -> new Thread(r, "P2pPingTimer"));
+        executor.setRemoveOnCancelPolicy(true);
+        return executor;
+    }
 
     private int ethInbound;
     private int ethOutbound;
@@ -83,6 +88,11 @@ public class P2pHandler extends SimpleChannelInboundHandler<P2pMessage> {
         msgQueue.activate(ctx);
         ethereumListener.trace("P2P protocol activated");
         startTimers();
+    }
+
+    @Override
+    public void handlerRemoved(ChannelHandlerContext ctx) throws Exception {
+        killTimers();
     }
 
 
@@ -125,6 +135,9 @@ public class P2pHandler extends SimpleChannelInboundHandler<P2pMessage> {
     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
         logger.info("channel inactive: {}", ctx);
         this.killTimers();
+        if (ctx != null) {
+            super.channelInactive(ctx);
+        }
     }
 
     @Override
@@ -165,6 +178,9 @@ public class P2pHandler extends SimpleChannelInboundHandler<P2pMessage> {
     }
 
     private void startTimers() {
+        if (pingTask != null) {
+            pingTask.cancel(false);
+        }
         // sample for pinging in background
         pingTask = pingTimer.scheduleAtFixedRate(new Runnable() {
             @Override
@@ -179,7 +195,10 @@ public class P2pHandler extends SimpleChannelInboundHandler<P2pMessage> {
     }
 
     public void killTimers() {
-        pingTask.cancel(false);
+        if (pingTask != null) {
+            pingTask.cancel(false);
+            pingTask = null;
+        }
         msgQueue.close();
     }
 

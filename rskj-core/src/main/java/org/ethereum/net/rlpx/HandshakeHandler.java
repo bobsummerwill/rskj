@@ -144,7 +144,15 @@ public class HandshakeHandler extends ByteToMessageDecoder {
         }
 
         final ByteBuf byteBufMsg = ctx.alloc().buffer(initiatePacket.length);
-        byteBufMsg.writeBytes(initiatePacket);
+        boolean transferred = false;
+        try {
+            byteBufMsg.writeBytes(initiatePacket);
+            transferred = true;
+        } finally {
+            if (!transferred) {
+                byteBufMsg.release();
+            }
+        }
         ctx.writeAndFlush(byteBufMsg).sync();
 
         channel.getNodeStatistics().rlpxAuthMessagesSent.add();
@@ -273,7 +281,15 @@ public class HandshakeHandler extends ByteToMessageDecoder {
                 channel.setNode(remoteId);
 
                 final ByteBuf byteBufMsg = ctx.alloc().buffer(responsePacket.length);
-                byteBufMsg.writeBytes(responsePacket);
+                boolean transferred = false;
+                try {
+                    byteBufMsg.writeBytes(responsePacket);
+                    transferred = true;
+                } finally {
+                    if (!transferred) {
+                        byteBufMsg.release();
+                    }
+                }
                 ctx.writeAndFlush(byteBufMsg).sync();
             } else {
                 List<Frame> frames = frameCodec.readFrames(buffer);
