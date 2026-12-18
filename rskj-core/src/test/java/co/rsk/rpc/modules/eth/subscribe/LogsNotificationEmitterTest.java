@@ -190,6 +190,57 @@ class LogsNotificationEmitterTest {
         verifyNoMoreInteractions(channel);
     }
 
+    @Test
+    void unsubscribeLastSubscriptionClearsLastEmittedAndSkipsHistoricalForkWalk() throws JsonProcessingException {
+        SubscriptionId subscriptionId1 = mock(SubscriptionId.class);
+        Channel channel1 = mock(Channel.class);
+        EthSubscribeLogsParams params = mock(EthSubscribeLogsParams.class);
+        emitter.subscribe(subscriptionId1, channel1, params);
+
+        byte[] log1Data = {0x1};
+        byte[] log3Data = {0x3};
+        Block block1 = testBlock("block1", logInfo(log1Data));
+        Block block2 = testBlock("block2", logInfo((byte) 0x2));
+        Block block3 = testBlock("block3", logInfo(log3Data));
+
+        listener.onBestBlock(block1, null);
+        assertThat(TestUtils.getInternalState(emitter, "lastEmitted"), is(block1));
+
+        assertThat(emitter.unsubscribe(subscriptionId1), is(true));
+        assertThat(TestUtils.getInternalState(emitter, "lastEmitted") == null, is(true));
+
+        listener.onBestBlock(block2, null);
+
+        SubscriptionId subscriptionId2 = mock(SubscriptionId.class);
+        Channel channel2 = mock(Channel.class);
+        emitter.subscribe(subscriptionId2, channel2, params);
+        listener.onBestBlock(block3, null);
+
+        verifyNoInteractions(comparator);
+        verifyLogsData(log1Data, log3Data);
+        verifyLogsRemovedStatus(false, false);
+    }
+
+    @Test
+    void unsubscribeChannelClearsLastEmittedWhenAllSubscriptionsClose() throws JsonProcessingException {
+        Channel channel1 = mock(Channel.class);
+        EthSubscribeLogsParams params = mock(EthSubscribeLogsParams.class);
+        emitter.subscribe(mock(SubscriptionId.class), channel1, params);
+        emitter.subscribe(mock(SubscriptionId.class), channel1, params);
+
+        Block block1 = testBlock("block1", logInfo((byte) 0x1));
+        Block block2 = testBlock("block2", logInfo((byte) 0x2));
+
+        listener.onBestBlock(block1, null);
+        emitter.unsubscribe(channel1);
+        assertThat(TestUtils.getInternalState(emitter, "lastEmitted") == null, is(true));
+
+        emitter.subscribe(mock(SubscriptionId.class), mock(Channel.class), params);
+        listener.onBestBlock(block2, null);
+
+        verifyNoInteractions(comparator);
+    }
+
     private void verifyLogsData(byte[]... results) throws JsonProcessingException {
         verifyLogs((ln, d) -> assertThat(ln.getData(), is(HexUtils.toJsonHex(d))), results);
     }

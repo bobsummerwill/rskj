@@ -22,10 +22,10 @@ import com.google.common.annotations.VisibleForTesting;
 import org.ethereum.core.Block;
 import org.ethereum.core.Transaction;
 
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.stream.Collectors;
 
 /**
  * Created by ajlopez on 17/01/2018.
@@ -33,20 +33,28 @@ import java.util.stream.Collectors;
 
 public class Filter {
 
-    private List<FilterEvent> events = new ArrayList<>();
+    private final Clock clock;
+    private final List<FilterEvent> events = new ArrayList<>();
     private int processedEvents = 0;
-    private long accessTime = System.currentTimeMillis();
+    private volatile long accessTime;
+
+    public Filter() {
+        this(Clock.systemUTC());
+    }
+
+    Filter(Clock clock) {
+        this.clock = clock;
+        this.accessTime = clock.millis();
+    }
 
     public boolean hasExpired(long timeout) {
-        long nowTime = System.currentTimeMillis();
-
-        return accessTime + timeout <= nowTime;
+        return accessTime + timeout <= clock.millis();
     }
 
     public synchronized Object[] getNewEvents() {
-        this.accessTime = System.currentTimeMillis();
+        this.accessTime = clock.millis();
 
-        Object[] ret = events.stream().skip(processedEvents).map(fe -> fe.getJsonEventObject()).collect(Collectors.toList()).toArray();
+        Object[] ret = events.subList(processedEvents, events.size()).stream().map(FilterEvent::getJsonEventObject).toArray();
 
         processedEvents = events.size();
 
@@ -54,16 +62,15 @@ public class Filter {
     }
 
     public synchronized void clearEvents() {
-        this.accessTime = System.currentTimeMillis();
-
+        // Only client reads extend the idle timeout.
         events.clear();
         processedEvents = 0;
     }
 
     public synchronized Object[] getEvents() {
-        this.accessTime = System.currentTimeMillis();
+        this.accessTime = clock.millis();
 
-        return events.stream().map(fe -> fe.getJsonEventObject()).collect(Collectors.toList()).toArray();
+        return events.stream().map(FilterEvent::getJsonEventObject).toArray();
     }
 
     @VisibleForTesting

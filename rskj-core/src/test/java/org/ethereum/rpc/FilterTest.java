@@ -22,12 +22,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Clock;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class FilterTest {
 
@@ -67,18 +70,35 @@ class FilterTest {
 
 
     @Test
-    void testHasExpired_mustFailIfExpired() {
-        assertFalse(filter.hasExpired(1000));
+    void clearingEventsOnNewBlocksDoesNotExtendIdleLifetime() {
+        Clock clock = mock(Clock.class);
+        when(clock.millis()).thenReturn(0L);
+        Filter idle = new Filter(clock);
 
-        filter = new Filter();
-        filter.hasExpired(1000); // to set the accessTime
-        try {
-            //TODO replace with TestUtils.waitFor when the other PR is merged
-            Thread.sleep(1500);
-        } catch (InterruptedException e) {
-            e.printStackTrace();
-        }
-        assertTrue(filter.hasExpired(1000));
+        when(clock.millis()).thenReturn(299_999L);
+        idle.clearEvents();
+        assertFalse(idle.hasExpired(300_000L));
+
+        when(clock.millis()).thenReturn(300_000L);
+        assertTrue(idle.hasExpired(300_000L));
+    }
+
+    @Test
+    void readingChangesAndHistoryExtendsIdleLifetime() {
+        Clock clock = mock(Clock.class);
+        when(clock.millis()).thenReturn(0L);
+        Filter active = new Filter(clock);
+
+        when(clock.millis()).thenReturn(200_000L);
+        active.getNewEvents();
+        when(clock.millis()).thenReturn(400_000L);
+        assertFalse(active.hasExpired(300_000L));
+        active.getEvents();
+
+        when(clock.millis()).thenReturn(600_000L);
+        assertFalse(active.hasExpired(300_000L));
+        when(clock.millis()).thenReturn(700_000L);
+        assertTrue(active.hasExpired(300_000L));
     }
 
     @Test
