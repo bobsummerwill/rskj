@@ -25,6 +25,7 @@ import co.rsk.metrics.profilers.Profiler;
 import co.rsk.metrics.profilers.ProfilerFactory;
 import co.rsk.net.messages.*;
 import co.rsk.net.sync.SyncConfiguration;
+import co.rsk.util.MaxSizeHashMap;
 import org.ethereum.core.Block;
 import org.ethereum.core.BlockHeader;
 import org.ethereum.core.BlockIdentifier;
@@ -53,8 +54,7 @@ public class NodeBlockProcessor implements BlockProcessor {
     private final Blockchain blockchain;
     private final BlockNodeInformation nodeInformation;
     private final SyncConfiguration syncConfiguration;
-    // keeps on a map the hashes that belongs to the skeleton
-    private final Map <Long, byte[]> skeletonCache = new HashMap<>();
+    private final Map<Long, byte[]> skeletonCache;
 
     protected final NetBlockStore store;
     // keep tabs on which nodes know which blocks.
@@ -79,6 +79,8 @@ public class NodeBlockProcessor implements BlockProcessor {
         this.nodeInformation = nodeInformation;
         this.blockSyncService = blockSyncService;
         this.syncConfiguration = syncConfiguration;
+        // A full skeleton contains one hash per chunk plus the final block.
+        this.skeletonCache = Collections.synchronizedMap(new MaxSizeHashMap<>(syncConfiguration.getMaxSkeletonChunks() + 1, true));
     }
 
     /**
