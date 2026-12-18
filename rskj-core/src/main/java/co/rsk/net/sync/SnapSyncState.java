@@ -324,14 +324,21 @@ public class SnapSyncState extends BaseSyncState {
         return isRunning == Boolean.TRUE;
     }
 
+    @Override
+    public void onExit() {
+        if (isRunning == Boolean.TRUE) {
+            isRunning = Boolean.FALSE;
+            thread.interrupt();
+        }
+    }
+
     public void finish() {
         if (isRunning != Boolean.TRUE) {
             logger.warn(INVALID_STATE_IS_RUNNING_MSG, isRunning);
             return;
         }
 
-        isRunning = Boolean.FALSE;
-        thread.interrupt();
+        onExit();
 
         logger.debug("Stopping Snap Sync");
 
@@ -346,8 +353,7 @@ public class SnapSyncState extends BaseSyncState {
 
         logger.debug("Snap Sync failed due to: {}", eventType);
 
-        isRunning = Boolean.FALSE;
-        thread.interrupt();
+        onExit();
 
         syncEventsHandler.onErrorSyncing(peer, eventType, message, arguments);
     }

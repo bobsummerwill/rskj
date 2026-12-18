@@ -47,6 +47,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.when;
 
 /**
  * Created by ajlopez on 5/11/2016.
@@ -984,6 +985,32 @@ class NodeBlockProcessorTest {
         processor.processBlockHeadersRequest(sender, 100, TestUtils.generateBytes("processor", 32), 20);
 
         Assertions.assertTrue(sender.getMessages().isEmpty());
+    }
+
+    @Test
+    void processSkeletonRequestEvictsHeightsOutsideTheCachedSkeleton() {
+        SyncConfiguration config = mock(SyncConfiguration.class);
+        when(config.getChunkSize()).thenReturn(1);
+        when(config.getMaxSkeletonChunks()).thenReturn(1);
+        Blockchain blockchain = mock(Blockchain.class);
+        BlockGenerator generator = new BlockGenerator();
+        when(blockchain.getBestBlock()).thenReturn(generator.getBlock(4));
+        when(blockchain.getBlockByNumber(0)).thenReturn(generator.getGenesisBlock());
+        when(blockchain.getBlockByNumber(1)).thenReturn(generator.getBlock(1));
+        when(blockchain.getBlockByNumber(2)).thenReturn(generator.getBlock(2));
+        when(blockchain.getBlockByNumber(3)).thenReturn(generator.getBlock(3));
+        NodeBlockProcessor processor = new NodeBlockProcessor(new NetBlockStore(), blockchain,
+                new BlockNodeInformation(), mock(BlockSyncService.class), config);
+        Peer peer = mock(Peer.class);
+
+        processor.processSkeletonRequest(peer, 1, 0);
+        processor.processSkeletonRequest(peer, 2, 0);
+        verify(blockchain, times(1)).getBlockByNumber(1);
+
+        processor.processSkeletonRequest(peer, 3, 2);
+        processor.processSkeletonRequest(peer, 4, 0);
+        verify(blockchain, times(2)).getBlockByNumber(1);
+        verify(peer, times(4)).sendMessage(any(SkeletonResponseMessage.class));
     }
 
     @Test
