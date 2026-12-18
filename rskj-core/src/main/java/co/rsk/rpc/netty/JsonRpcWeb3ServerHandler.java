@@ -69,10 +69,34 @@ public class JsonRpcWeb3ServerHandler extends SimpleChannelInboundHandler<ByteBu
 
     @Override
     protected void channelRead0(ChannelHandlerContext ctx, ByteBufHolder request) throws Exception {
+        Web3Result result;
+        try {
+            result = handleRequest(request.content());
+        } catch (JsonRpcRequestPayloadException e) {
+            LOGGER.error("Invalid request", e);
+            result = buildErrorResult(ErrorResolver.JsonError.INVALID_REQUEST.code, e.getMessage());
+        } catch (StackOverflowError | StreamConstraintsException e) {
+            String invalidReqMsg = "Invalid request";
+            LOGGER.error(invalidReqMsg, e);
+            result = buildErrorResult(ErrorResolver.JsonError.INVALID_REQUEST.code, invalidReqMsg);
+        } catch (JsonRpcThrowableError e) {
+            LOGGER.error(e.getMessage(), e);
+            JsonRpcError error = e.getErrorResponse();
+            result = buildErrorResult(error.getCode(), error.getMessage());
+        } catch (Exception e) {
+            String unexpectedErrorMsg = "Unexpected error";
+            LOGGER.error(unexpectedErrorMsg, e);
+            result = buildErrorResult(ErrorResolver.JsonError.CUSTOM_SERVER_ERROR_LOWER, unexpectedErrorMsg);
+        }
+
+        ctx.fireChannelRead(result);
+    }
+
+    private Web3Result handleRequest(ByteBuf request) throws Exception {
         ByteBuf responseContent = Unpooled.buffer();
         int responseCode;
         try (ByteBufOutputStream os = new ByteBufOutputStream(responseContent);
-             ByteBufInputStream is = new ByteBufInputStream(request.content().retain());
+             ByteBufInputStream is = new ByteBufInputStream(request);
              ResponseSizeLimitContext rslCtx = ResponseSizeLimitContext.createResponseSizeContext(maxResponseSize)) {
             if (defaultTimeout <= 0) {
                 responseCode = jsonRpcServer.handleRequest(is, os);
@@ -85,35 +109,11 @@ public class JsonRpcWeb3ServerHandler extends SimpleChannelInboundHandler<ByteBu
             if (maxResponseSize > 0 && maxResponseSize < responseContent.readableBytes()) {
                 throw new JsonRpcResponseLimitError(maxResponseSize);
             }
-        } catch (JsonRpcRequestPayloadException e) {
-            String invalidReqMsg = "Invalid request";
-            LOGGER.error(invalidReqMsg, e);
-            responseContent = buildErrorContent(ErrorResolver.JsonError.INVALID_REQUEST.code, e.getMessage());
-            responseCode = ErrorResolver.JsonError.INVALID_REQUEST.code;
-        } catch (StackOverflowError | StreamConstraintsException e) {
-            String invalidReqMsg = "Invalid request";
-            LOGGER.error(invalidReqMsg, e);
-            int errorCode = ErrorResolver.JsonError.INVALID_REQUEST.code;
-            responseContent = buildErrorContent(errorCode, invalidReqMsg);
-            responseCode = errorCode;
-        } catch (JsonRpcThrowableError e) {
-            LOGGER.error(e.getMessage(), e);
-            JsonRpcError error = e.getErrorResponse();
-            int errorCode = error.getCode();
-            responseContent = buildErrorContent(errorCode, error.getMessage());
-            responseCode = errorCode;
-        } catch (Exception e) {
-            String unexpectedErrorMsg = "Unexpected error";
-            LOGGER.error(unexpectedErrorMsg, e);
-            int errorCode = ErrorResolver.JsonError.CUSTOM_SERVER_ERROR_LOWER;
-            responseContent = buildErrorContent(errorCode, unexpectedErrorMsg);
-            responseCode = errorCode;
+            return new Web3Result(responseContent, responseCode);
+        } catch (Exception | Error e) {
+            responseContent.release();
+            throw e;
         }
-
-        ctx.fireChannelRead(new Web3Result(
-                responseContent,
-                responseCode
-        ));
     }
 
     @Override
@@ -122,13 +122,13 @@ public class JsonRpcWeb3ServerHandler extends SimpleChannelInboundHandler<ByteBu
         ctx.close();
     }
 
-    private ByteBuf buildErrorContent(int errorCode, String errorMessage) throws JsonProcessingException {
+    private Web3Result buildErrorResult(int errorCode, String errorMessage) throws JsonProcessingException {
         Map<String, JsonNode> errorProperties = new HashMap<>();
         errorProperties.put("code", jsonNodeFactory.numberNode(errorCode));
         errorProperties.put("message", jsonNodeFactory.textNode(errorMessage));
         JsonNode error = jsonNodeFactory.objectNode().set("error", jsonNodeFactory.objectNode().setAll(errorProperties));
         Object object = JacksonParserUtil.treeToValue(mapper, error, Object.class);
 
-        return Unpooled.wrappedBuffer(mapper.writeValueAsBytes(object));
+        return new Web3Result(Unpooled.wrappedBuffer(mapper.writeValueAsBytes(object)), errorCode);
     }
 }

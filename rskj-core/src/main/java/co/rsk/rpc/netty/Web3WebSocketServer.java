@@ -19,11 +19,8 @@ package co.rsk.rpc.netty;
 
 import co.rsk.config.InternalService;
 import io.netty.bootstrap.ServerBootstrap;
-import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelPipeline;
-import io.netty.channel.EventLoopGroup;
-import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.handler.codec.http.HttpObjectAggregator;
@@ -33,7 +30,6 @@ import io.netty.handler.codec.http.websocketx.WebSocketFrameAggregator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import javax.annotation.Nullable;
 import java.net.InetAddress;
 import java.util.concurrent.TimeUnit;
 
@@ -44,9 +40,7 @@ public class Web3WebSocketServer implements InternalService {
     private final int port;
     private final RskWebSocketJsonRpcHandler webSocketJsonRpcHandler;
     private final JsonRpcWeb3ServerHandler web3ServerHandler;
-    private final EventLoopGroup bossGroup;
-    private final EventLoopGroup workerGroup;
-    private @Nullable ChannelFuture webSocketChannel;
+    private final Web3ServerBinding binding = new Web3ServerBinding();
     private final int serverWriteTimeoutSeconds;
     private final int maxFrameSize;
     private final int maxAggregatedFrameSize;
@@ -63,8 +57,6 @@ public class Web3WebSocketServer implements InternalService {
         this.port = port;
         this.webSocketJsonRpcHandler = webSocketJsonRpcHandler;
         this.web3ServerHandler = web3ServerHandler;
-        this.bossGroup = new NioEventLoopGroup();
-        this.workerGroup = new NioEventLoopGroup();
         this.serverWriteTimeoutSeconds = serverWriteTimeoutSeconds;
         this.maxFrameSize = maxFrameSize;
         this.maxAggregatedFrameSize = maxAggregatedFrameSize;
@@ -74,8 +66,7 @@ public class Web3WebSocketServer implements InternalService {
     public void start() {
         logger.info("RPC WebSocket enabled");
         ServerBootstrap b = new ServerBootstrap();
-        b.group(bossGroup, workerGroup)
-            .channel(NioServerSocketChannel.class)
+        b.channel(NioServerSocketChannel.class)
             .childHandler(new ChannelInitializer<SocketChannel>() {
                 @Override
                 protected void initChannel(SocketChannel ch) throws Exception {
@@ -90,24 +81,11 @@ public class Web3WebSocketServer implements InternalService {
                     p.addLast(new Web3ResultWebSocketResponseHandler());
                 }
             });
-        webSocketChannel = b.bind(host, port);
-        try {
-            webSocketChannel.sync();
-        } catch (InterruptedException e) {
-            logger.error("The RPC WebSocket server couldn't be started", e);
-            Thread.currentThread().interrupt();
-        }
+        binding.bind(b, host, port);
     }
 
     @Override
     public void stop() {
-        try {
-            webSocketChannel.channel().close().sync();
-        } catch (InterruptedException e) {
-            logger.error("Couldn't stop the RPC WebSocket server", e);
-            Thread.currentThread().interrupt();
-        }
-        this.bossGroup.shutdownGracefully();
-        this.workerGroup.shutdownGracefully();
+        binding.close();
     }
 }
