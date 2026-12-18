@@ -120,9 +120,15 @@ public abstract class StableMinGasPriceProvider implements MinGasPriceProvider {
 
         logger.debug("fetchPriceAsync...");
         new Thread(() -> {
-            Optional<Long> priceResponse = fetchPriceSync();
-            newFuture.complete(priceResponse.orElse(getLastMinGasPrice()));
-            priceFuture.set(null);
+            try {
+                Optional<Long> priceResponse = fetchPriceSync();
+                newFuture.complete(priceResponse.orElseGet(this::getLastMinGasPrice));
+            } catch (RuntimeException | Error e) {
+                logger.error("Unexpected error while fetching min gas price", e);
+                newFuture.completeExceptionally(e);
+            } finally {
+                priceFuture.set(null);
+            }
         }).start();
 
         return newFuture;
