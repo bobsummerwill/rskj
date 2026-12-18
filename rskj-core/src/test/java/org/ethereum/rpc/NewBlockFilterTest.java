@@ -19,14 +19,35 @@
 package org.ethereum.rpc;
 
 import co.rsk.blockchain.utils.BlockGenerator;
+import co.rsk.crypto.Keccak256;
 import org.ethereum.core.Block;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * Created by ajlopez on 17/01/2018.
  */
 class NewBlockFilterTest {
+
+    @Test
+    void eventSnapshotsOnlyTheHashAndPreservesHistoryAcrossPolls() {
+        NewBlockFilter filter = new NewBlockFilter();
+        Block block = mock(Block.class);
+        when(block.getHash()).thenReturn(Keccak256.ZERO_HASH);
+        Object[] expected = {"0x0000000000000000000000000000000000000000000000000000000000000000"};
+
+        filter.newBlockReceived(block);
+
+        Assertions.assertArrayEquals(expected, filter.getNewEvents());
+        Assertions.assertArrayEquals(new Object[0], filter.getNewEvents());
+        Assertions.assertArrayEquals(expected, filter.getEvents());
+        verify(block).getHash();
+    }
+
     @Test
     void noEvents() {
         NewBlockFilter filter = new NewBlockFilter();

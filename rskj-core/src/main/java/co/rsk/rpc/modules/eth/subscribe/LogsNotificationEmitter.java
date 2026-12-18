@@ -49,6 +49,7 @@ public class LogsNotificationEmitter {
     private final BlockchainBranchComparator branchComparator;
 
     private final Map<SubscriptionId, Subscription> subscriptions = new ConcurrentHashMap<>();
+    private final Object stateLock = new Object();
     private Block lastEmitted;
 
     public LogsNotificationEmitter(
@@ -68,26 +69,44 @@ public class LogsNotificationEmitter {
     }
 
     public void subscribe(SubscriptionId subscriptionId, Channel channel, EthSubscribeLogsParams params) {
-        subscriptions.put(subscriptionId, new Subscription(channel, params));
+        synchronized (stateLock) {
+            subscriptions.put(subscriptionId, new Subscription(channel, params));
+        }
     }
 
     public boolean unsubscribe(SubscriptionId subscriptionId) {
-        return subscriptions.remove(subscriptionId) != null;
+        synchronized (stateLock) {
+            boolean removed = subscriptions.remove(subscriptionId) != null;
+            if (subscriptions.isEmpty()) {
+                lastEmitted = null;
+            }
+            return removed;
+        }
     }
 
     public void unsubscribe(Channel channel) {
-        subscriptions.values().removeIf(s -> channel.equals(s.channel));
+        synchronized (stateLock) {
+            subscriptions.values().removeIf(s -> channel.equals(s.channel));
+            if (subscriptions.isEmpty()) {
+                lastEmitted = null;
+            }
+        }
     }
 
     private void emitLogs(Block block) {
-        if (subscriptions.isEmpty()) {
-            return;
+        Block previousBlock;
+        synchronized (stateLock) {
+            if (subscriptions.isEmpty()) {
+                lastEmitted = null;
+                return;
+            }
+            previousBlock = lastEmitted;
         }
 
-        if (lastEmitted == null) {
+        if (previousBlock == null) {
             emitLogs(getLogsNotifications(block, false));
         } else {
-            BlockFork blockFork = branchComparator.calculateFork(lastEmitted, block);
+            BlockFork blockFork = branchComparator.calculateFork(previousBlock, block);
             for (Block oldBlock : blockFork.getOldBlocks()) {
                 emitLogs(getLogsNotifications(oldBlock, true));
             }
@@ -97,7 +116,11 @@ public class LogsNotificationEmitter {
             }
         }
 
-        lastEmitted = block;
+        synchronized (stateLock) {
+            if (!subscriptions.isEmpty()) {
+                lastEmitted = block;
+            }
+        }
     }
 
     private void emitLogs(List<LogsNotification> notifications) {

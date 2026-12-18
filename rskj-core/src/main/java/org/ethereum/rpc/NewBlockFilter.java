@@ -20,28 +20,14 @@ package org.ethereum.rpc;
 
 import org.ethereum.core.Block;
 
-import co.rsk.util.HexUtils;
-
 /**
  * Created by ajlopez on 17/01/2018.
  */
 
 public class NewBlockFilter extends Filter {
-    static class NewBlockFilterEvent implements FilterEvent {
-        public final Block b;
-
-        NewBlockFilterEvent(Block b) {
-            this.b = b;
-        }
-
-        @Override
-        public String getJsonEventObject() {
-            return HexUtils.toJsonHex(b.getHash().getBytes());
-        }
-    }
 
     @Override
     public void newBlockReceived(Block b) {
-        add(new NewBlockFilterEvent(b));
+        add(b.getHash()::toJsonString);
     }
 }
