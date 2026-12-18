@@ -8,10 +8,15 @@ import org.junit.jupiter.api.Test;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -516,6 +521,49 @@ class PeerScoringManagerTest {
         result = manager.getPeersInformation();
         Assertions.assertNotNull(result);
         Assertions.assertTrue(result.isEmpty());
+    }
+
+    @Test
+    void concurrentClearPeerScoringAndReadsAreThreadSafe() throws Exception {
+        PeerScoringManager manager = createPeerScoringManager(16);
+        List<NodeID> nodes = new ArrayList<>();
+        List<InetAddress> addresses = new ArrayList<>();
+        for (int i = 0; i < 32; i++) {
+            nodes.add(generateNodeID());
+            addresses.add(generateIPAddressV4());
+        }
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> writer = executor.submit(() -> {
+                ready.countDown();
+                start.await();
+                for (int i = 0; i < 200; i++) {
+                    NodeID node = nodes.get(i % nodes.size());
+                    InetAddress addr = addresses.get(i % addresses.size());
+                    manager.recordEvent(node, addr, EventType.VALID_BLOCK);
+                    manager.clearPeerScoring(node);
+                    manager.clearPeerScoring(addr);
+                }
+                return null;
+            });
+            Future<?> reader = executor.submit(() -> {
+                ready.countDown();
+                start.await();
+                for (int i = 0; i < 200; i++) {
+                    Assertions.assertNotNull(manager.getPeersInformation());
+                }
+                return null;
+            });
+            Assertions.assertTrue(ready.await(5, TimeUnit.SECONDS));
+            start.countDown();
+            writer.get(5, TimeUnit.SECONDS);
+            reader.get(5, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
     }
 
     private NodeID generateNodeID() {

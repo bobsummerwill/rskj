@@ -170,7 +170,7 @@ public class TxQuotaChecker {
         logger.debug("Clearing quota map, size after {}", this.accountQuotas.size());
     }
 
-    public TxQuota getTxQuota(RskAddress address) {
+    public synchronized TxQuota getTxQuota(RskAddress address) {
         return this.accountQuotas.get(address);
     }
 
