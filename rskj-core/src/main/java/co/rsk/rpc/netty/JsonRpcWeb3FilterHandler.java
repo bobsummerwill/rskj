@@ -122,7 +122,7 @@ public class JsonRpcWeb3FilterHandler extends SimpleChannelInboundHandler<FullHt
                 logger.debug("Invalid referer");
                 response = new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.BAD_REQUEST);
             } else {
-                ctx.fireChannelRead(request);
+                ctx.fireChannelRead(request.retain());
                 return;
             }
         } else {
