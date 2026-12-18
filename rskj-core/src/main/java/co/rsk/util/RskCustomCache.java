@@ -18,6 +18,7 @@
 
 package co.rsk.util;
 
+import java.time.Clock;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.concurrent.*;
@@ -27,28 +28,39 @@ import java.util.concurrent.*;
  */
 public class RskCustomCache<K, T> {
 
-    private Long timeToLive;
+    private final long timeToLive;
+    private final Clock clock;
 
-    private Map<K, CacheElement<T>> cache = new ConcurrentHashMap<>();
+    private final Map<K, CacheElement<T>> cache = new ConcurrentHashMap<>();
 
     private ScheduledExecutorService cacheTimer;
 
     public RskCustomCache(Long timeToLive) {
-        this.timeToLive = timeToLive;
-
-        cacheTimer = Executors.newSingleThreadScheduledExecutor(new ThreadFactory() {
-            public Thread newThread(Runnable r) {
-                return new Thread(r, "BlockHeaderCacheTimer");
-            }
-        });
+        this(timeToLive, Clock.systemUTC());
     }
 
-    public void start() {
+    RskCustomCache(Long timeToLive, Clock clock) {
+        this.timeToLive = timeToLive;
+        this.clock = clock;
+    }
+
+    public synchronized void start() {
+        if (cacheTimer != null) {
+            return;
+        }
+        cacheTimer = Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, "BlockHeaderCacheTimer"));
         cacheTimer.scheduleAtFixedRate(this::cleanUp, this.timeToLive, this.timeToLive, TimeUnit.MILLISECONDS);
     }
 
-    public void stop() {
-        cacheTimer.shutdown();
+    public synchronized void stop() {
+        if (cacheTimer != null) {
+            cacheTimer.shutdown();
+            cacheTimer = null;
+        }
+    }
+
+    synchronized boolean isRunning() {
+        return cacheTimer != null;
     }
 
     public void remove(K key) {
@@ -56,21 +68,20 @@ public class RskCustomCache<K, T> {
     }
 
     public void put(K key, T data) {
-        this.cache.put(key, new CacheElement<T>(data, this.timeToLive));
+        this.cache.put(key, new CacheElement<>(data, this.timeToLive, this.clock));
     }
 
     public T get(K key) {
         T ret = null;
         CacheElement<T> element = this.cache.get(key);
-        if(element != null) {
+        if (element != null) {
             element.updateLastAccess();
             ret = element.value();
         }
         return ret;
     }
 
-
-    private void cleanUp() {
+    void cleanUp() {
         Iterator<Map.Entry<K, CacheElement<T>>> iter = this.cache.entrySet().iterator();
         while (iter.hasNext()) {
             Map.Entry<K, CacheElement<T>> entry = iter.next();
